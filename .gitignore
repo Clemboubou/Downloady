@@ -7,3 +7,5 @@ out
 .env.*
 # binaires téléchargés au runtime (yt-dlp, ffmpeg, deno)
 resources/bin/
+boot-*.txt
+

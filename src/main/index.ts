@@ -1,5 +1,5 @@
 import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type { DownloadRequest } from '../shared/ipc'
@@ -13,10 +13,14 @@ import { BrowserService } from './services/BrowserService'
 import { CookieBridge } from './services/CookieBridge'
 import { FFmpeg } from './services/FFmpeg'
 import { MediaEditor } from './services/MediaEditor'
+import { Updater } from './services/Updater'
+import { parseDeepLink, findProtocolArg } from './services/deepLink'
 
 const BROWSER_PARTITION = 'persist:downloady-browser'
 
 let mainWindow: BrowserWindow | null = null
+let updater: Updater
+let pendingDeepLink: string | null = null
 
 // Services (initialisés au ready).
 let binaries: BinaryManager
@@ -32,6 +36,19 @@ let mediaEditor: MediaEditor
 function send(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload)
+  }
+}
+
+/** Valide un deep-link et le pousse au renderer (ou le met en attente). */
+function forwardDeepLink(raw: string | null): void {
+  const url = parseDeepLink(raw)
+  if (!url) return
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+    send(IpcEvents.DEEP_LINK, url)
+  } else {
+    pendingDeepLink = url
   }
 }
 
@@ -120,6 +137,16 @@ function registerHandlers(): void {
   ipcMain.handle(IpcChannels.DOWNLOADS_LIST, () => queue.list())
   ipcMain.handle(IpcChannels.DOWNLOADS_CLEAR_COMPLETED, () => queue.clearCompleted())
 
+  // ── Deep-link & mises à jour ──
+  ipcMain.handle(IpcChannels.CONSUME_DEEP_LINK, () => {
+    const url = pendingDeepLink
+    pendingDeepLink = null
+    return url
+  })
+  ipcMain.handle(IpcChannels.UPDATE_CHECK, () => updater.check())
+  ipcMain.handle(IpcChannels.UPDATE_DOWNLOAD, () => updater.download())
+  ipcMain.handle(IpcChannels.UPDATE_INSTALL, () => updater.install())
+
   // ── Édition média ──
   ipcMain.handle(IpcChannels.MEDIA_CONVERT_MP3, (_e, id: string) => mediaEditor.convertToMp3(id))
   ipcMain.handle(IpcChannels.MEDIA_TRIM, (_e, id: string, opts: TrimRequest) =>
@@ -161,9 +188,31 @@ function registerHandlers(): void {
   )
 }
 
+// ── Instance unique + protocole downloady:// ──
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+}
+
+app.on('second-instance', (_e, argv) => {
+  forwardDeepLink(findProtocolArg(argv))
+})
+
+// macOS : deep-link via open-url.
+app.on('open-url', (e, url) => {
+  e.preventDefault()
+  forwardDeepLink(url)
+})
+
 app.whenReady().then(() => {
   electronApp.setAppUserModelId('com.downloady.app')
   app.on('browser-window-created', (_, window) => optimizer.watchWindowShortcuts(window))
+
+  // Enregistrement du protocole (variante dev avec chemin exécutable).
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('downloady', process.execPath, [resolve(process.argv[1])])
+  } else {
+    app.setAsDefaultProtocolClient('downloady')
+  }
 
   // Init des services.
   settings = new Settings()
@@ -182,9 +231,13 @@ app.whenReady().then(() => {
     onNav: (state) => send(IpcEvents.BROWSER_NAV, state),
     onMedia: (media) => send(IpcEvents.BROWSER_MEDIA, media)
   })
+  updater = new Updater((s) => send(IpcEvents.UPDATE_STATE, s))
 
   registerHandlers()
   createWindow()
+
+  // Deep-link de démarrage à froid (Windows/Linux).
+  forwardDeepLink(findProtocolArg(process.argv))
 
   // Tâches de fond, non bloquantes.
   if (binaries.hasYtdlp()) {

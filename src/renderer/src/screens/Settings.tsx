@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { FolderOpen, RefreshCw, Loader2 } from 'lucide-react'
 import { Button } from '@components/ui/button'
 import { useSettings } from '../stores/useSettings'
+import { LANGUAGES, applyLanguage } from '../lib/i18n'
 import type { BinaryStatus, SettingsData } from '../../../shared/ipc'
 
 function Card({ title, children }: { title: string; children: React.ReactNode }): React.JSX.Element {
@@ -85,6 +86,22 @@ export function Settings(): React.JSX.Element {
       <h1 className="text-2xl font-semibold">Paramètres</h1>
 
       <Card title="Général">
+        <Row label="Langue">
+          <select
+            className={selectInput}
+            value={data.language}
+            onChange={(e) => {
+              set('language', e.target.value)
+              applyLanguage(e.target.value)
+            }}
+          >
+            {LANGUAGES.map((l) => (
+              <option key={l.code} value={l.code}>
+                {l.label}
+              </option>
+            ))}
+          </select>
+        </Row>
         <Row label="Thème">
           <select
             className={selectInput}

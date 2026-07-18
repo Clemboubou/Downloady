@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Search, Loader2, ClipboardPaste, Download, Music, Film, X } from 'lucide-react'
 import { Button } from '@components/ui/button'
 import { cn, formatBytes, formatDuration } from '@lib/utils'
@@ -69,28 +69,40 @@ export function Home(): React.JSX.Element {
   const [mode, setMode] = useState<'single' | 'bulk'>('single')
   const start = useDownloads((s) => s.start)
   const setScreen = useUI((s) => s.setScreen)
+  const pendingExtractUrl = useUI((s) => s.pendingExtractUrl)
+  const setPendingExtractUrl = useUI((s) => s.setPendingExtractUrl)
 
-  const analyze = async (): Promise<void> => {
-    const value = url.trim()
-    if (!value) return
+  // Deep-link : préremplit et lance l'analyse automatiquement.
+  useEffect(() => {
+    if (pendingExtractUrl) {
+      setMode('single')
+      setUrl(pendingExtractUrl)
+      setPendingExtractUrl(null)
+      void analyzeUrl(pendingExtractUrl)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingExtractUrl])
+
+  const analyzeUrl = async (value: string): Promise<void> => {
+    if (!value.trim()) return
     setAnalyzing(true)
     setError(null)
     setInfo(null)
     try {
-      const result = await window.downloady.extract.analyze(value)
+      const result = await window.downloady.extract.analyze(value.trim())
       setInfo(result)
       setSelected('best')
       setSubtitle('')
-    } catch (e) {
+    } catch {
       setError(
-        e instanceof Error
-          ? 'Extraction impossible : cette page n’a pas de lien téléchargeable ou est temporairement bloquée.'
-          : 'Erreur inconnue'
+        'Extraction impossible : cette page n’a pas de lien téléchargeable ou est temporairement bloquée.'
       )
     } finally {
       setAnalyzing(false)
     }
   }
+
+  const analyze = (): Promise<void> => analyzeUrl(url)
 
   const paste = async (): Promise<void> => {
     try {

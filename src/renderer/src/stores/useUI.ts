@@ -7,11 +7,16 @@ interface UIState {
   setScreen: (s: Screen) => void
   dark: boolean
   toggleTheme: () => void
+  /** URL injectée par un deep-link, à extraire sur l'accueil. */
+  pendingExtractUrl: string | null
+  setPendingExtractUrl: (url: string | null) => void
 }
 
 export const useUI = create<UIState>((set) => ({
   screen: 'home',
   setScreen: (screen) => set({ screen }),
   dark: true,
-  toggleTheme: () => set((s) => ({ dark: !s.dark }))
+  toggleTheme: () => set((s) => ({ dark: !s.dark })),
+  pendingExtractUrl: null,
+  setPendingExtractUrl: (pendingExtractUrl) => set({ pendingExtractUrl })
 }))

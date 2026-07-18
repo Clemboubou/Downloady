@@ -70,6 +70,14 @@ const api = {
     trim: (id: string, opts: TrimRequest): Promise<DownloadItem> =>
       ipcRenderer.invoke(IpcChannels.MEDIA_TRIM, id, opts)
   },
+  deepLink: {
+    consume: (): Promise<string | null> => ipcRenderer.invoke(IpcChannels.CONSUME_DEEP_LINK)
+  },
+  updates: {
+    check: (): Promise<unknown> => ipcRenderer.invoke(IpcChannels.UPDATE_CHECK),
+    download: (): Promise<void> => ipcRenderer.invoke(IpcChannels.UPDATE_DOWNLOAD),
+    install: (): Promise<void> => ipcRenderer.invoke(IpcChannels.UPDATE_INSTALL)
+  },
   browser: {
     navigate: (url: string): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_NAVIGATE, url),
     back: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_BACK),
@@ -112,6 +120,16 @@ const api = {
       const l = (_: unknown, p: unknown): void => cb(p)
       ipcRenderer.on(IpcEvents.BROWSER_MEDIA, l)
       return () => ipcRenderer.removeListener(IpcEvents.BROWSER_MEDIA, l)
+    },
+    onDeepLink: (cb: (url: string) => void): Unsubscribe => {
+      const l = (_: unknown, url: unknown): void => cb(url as string)
+      ipcRenderer.on(IpcEvents.DEEP_LINK, l)
+      return () => ipcRenderer.removeListener(IpcEvents.DEEP_LINK, l)
+    },
+    onUpdateState: (cb: (s: unknown) => void): Unsubscribe => {
+      const l = (_: unknown, p: unknown): void => cb(p)
+      ipcRenderer.on(IpcEvents.UPDATE_STATE, l)
+      return () => ipcRenderer.removeListener(IpcEvents.UPDATE_STATE, l)
     }
   }
 }

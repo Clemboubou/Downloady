@@ -51,7 +51,13 @@ export const IpcChannels = {
   BROWSER_SHOW: 'browser:show',
   BROWSER_HIDE: 'browser:hide',
   BROWSER_CLEAR_MEDIA: 'browser:clear-media',
-  BROWSER_DOWNLOAD_MEDIA: 'browser:download-media'
+  BROWSER_DOWNLOAD_MEDIA: 'browser:download-media',
+
+  // Deep-link & mises à jour app
+  CONSUME_DEEP_LINK: 'deeplink:consume',
+  UPDATE_CHECK: 'update:check',
+  UPDATE_DOWNLOAD: 'update:download',
+  UPDATE_INSTALL: 'update:install'
 } as const
 
 /** Événements poussés main → renderer. */
@@ -60,8 +66,18 @@ export const IpcEvents = {
   DOWNLOAD_UPDATED: 'download:updated',
   BIN_PROGRESS: 'bin:progress',
   BROWSER_NAV: 'browser:nav',
-  BROWSER_MEDIA: 'browser:media'
+  BROWSER_MEDIA: 'browser:media',
+  DEEP_LINK: 'deeplink:received',
+  UPDATE_STATE: 'update:state'
 } as const
+
+/** État des mises à jour applicatives. */
+export interface UpdateState {
+  status: 'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error' | 'none'
+  version: string | null
+  progress: number
+  message: string | null
+}
 
 /** État de navigation du navigateur intégré. */
 export interface BrowserNavState {

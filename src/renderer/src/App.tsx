@@ -12,9 +12,11 @@ import {
   Sun,
   Loader2
 } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import { useUI, type Screen } from './stores/useUI'
 import { useDownloads } from './stores/useDownloads'
 import { useSettings } from './stores/useSettings'
+import { applyLanguage } from './lib/i18n'
 import { Home } from '@screens/Home'
 import { Downloads } from '@screens/Downloads'
 import { Setup } from '@screens/Setup'
@@ -22,15 +24,16 @@ import { Settings } from '@screens/Settings'
 import { Browser } from '@screens/Browser'
 import { MyFiles } from '@screens/MyFiles'
 
-const NAV: { key: Screen; label: string; icon: typeof HomeIcon }[] = [
-  { key: 'home', label: 'Accueil', icon: HomeIcon },
-  { key: 'files', label: 'Mes fichiers', icon: FolderDown },
-  { key: 'downloads', label: 'Téléchargements', icon: Download },
-  { key: 'browser', label: 'Navigateur', icon: Globe },
-  { key: 'settings', label: 'Paramètres', icon: SettingsIcon }
+const NAV: { key: Screen; i18nKey: string; icon: typeof HomeIcon }[] = [
+  { key: 'home', i18nKey: 'nav_home', icon: HomeIcon },
+  { key: 'files', i18nKey: 'nav_files', icon: FolderDown },
+  { key: 'downloads', i18nKey: 'nav_downloads', icon: Download },
+  { key: 'browser', i18nKey: 'nav_browser', icon: Globe },
+  { key: 'settings', i18nKey: 'nav_settings', icon: SettingsIcon }
 ]
 
 function App(): React.JSX.Element {
+  const { t } = useTranslation()
   const { screen, setScreen, dark, toggleTheme } = useUI()
   const initDownloads = useDownloads((s) => s.init)
   const activeCount = useDownloads((s) =>
@@ -57,6 +60,19 @@ function App(): React.JSX.Element {
       .catch(() => setReady(false))
   }, [])
 
+  // Deep-links downloady:// → préremplit l'accueil et lance l'extraction.
+  useEffect(() => {
+    const handle = (url: string): void => {
+      useUI.getState().setPendingExtractUrl(url)
+      setScreen('home')
+    }
+    const unsub = window.downloady.events.onDeepLink(handle)
+    window.downloady.deepLink.consume().then((url) => {
+      if (url) handle(url)
+    })
+    return unsub
+  }, [setScreen])
+
   useEffect(() => {
     if (ready) {
       initDownloads()
@@ -65,11 +81,13 @@ function App(): React.JSX.Element {
         .getState()
         .load()
         .then(() => {
-          const theme = useSettings.getState().data?.theme ?? 'dark'
+          const s = useSettings.getState().data
+          const theme = s?.theme ?? 'dark'
           const wantDark =
             theme === 'dark' ||
             (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
           if (wantDark !== dark) toggleTheme()
+          if (s?.language) applyLanguage(s.language)
         })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -113,11 +131,11 @@ function App(): React.JSX.Element {
       <div className="flex min-h-0 flex-1">
         {/* Rail latéral */}
         <nav className="flex w-[5.5rem] flex-col items-center gap-1 border-r border-border py-3">
-          {NAV.map(({ key, label, icon: Icon }) => (
+          {NAV.map(({ key, i18nKey, icon: Icon }) => (
             <button
               key={key}
               onClick={() => setScreen(key)}
-              title={label}
+              title={t(i18nKey)}
               className={`relative flex w-16 flex-col items-center gap-1 rounded-md py-2 text-[0.65rem] transition-colors ${
                 screen === key
                   ? 'bg-accent text-accent-foreground'
@@ -125,7 +143,7 @@ function App(): React.JSX.Element {
               }`}
             >
               <Icon className="h-5 w-5" />
-              {label}
+              {t(i18nKey)}
               {key === 'downloads' && activeCount > 0 && (
                 <span className="absolute right-2 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[0.6rem] font-semibold text-white">
                   {activeCount}

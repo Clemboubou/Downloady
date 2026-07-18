@@ -8,7 +8,8 @@ import type {
   MediaInfo,
   PlaylistExpansion,
   Rect,
-  SettingsData
+  SettingsData,
+  TrimRequest
 } from '../shared/ipc'
 
 type Unsubscribe = () => void
@@ -62,6 +63,12 @@ const api = {
     list: (): Promise<DownloadItem[]> => ipcRenderer.invoke(IpcChannels.DOWNLOADS_LIST),
     clearCompleted: (): Promise<void> =>
       ipcRenderer.invoke(IpcChannels.DOWNLOADS_CLEAR_COMPLETED)
+  },
+  media: {
+    convertToMp3: (id: string): Promise<DownloadItem> =>
+      ipcRenderer.invoke(IpcChannels.MEDIA_CONVERT_MP3, id),
+    trim: (id: string, opts: TrimRequest): Promise<DownloadItem> =>
+      ipcRenderer.invoke(IpcChannels.MEDIA_TRIM, id, opts)
   },
   browser: {
     navigate: (url: string): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_NAVIGATE, url),

@@ -3,7 +3,7 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type { DownloadRequest } from '../shared/ipc'
-import type { SettingsData, Rect } from '../shared/ipc'
+import type { SettingsData, Rect, TrimRequest } from '../shared/ipc'
 import { BinaryManager } from './services/BinaryManager'
 import { YtDlp } from './services/YtDlp'
 import { DownloadsDB } from './services/DownloadsDB'
@@ -11,6 +11,8 @@ import { DownloadQueue } from './services/DownloadQueue'
 import { Settings } from './services/Settings'
 import { BrowserService } from './services/BrowserService'
 import { CookieBridge } from './services/CookieBridge'
+import { FFmpeg } from './services/FFmpeg'
+import { MediaEditor } from './services/MediaEditor'
 
 const BROWSER_PARTITION = 'persist:downloady-browser'
 
@@ -24,6 +26,8 @@ let queue: DownloadQueue
 let settings: Settings
 let browser: BrowserService
 let cookieBridge: CookieBridge
+let ffmpeg: FFmpeg
+let mediaEditor: MediaEditor
 
 function send(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -116,6 +120,12 @@ function registerHandlers(): void {
   ipcMain.handle(IpcChannels.DOWNLOADS_LIST, () => queue.list())
   ipcMain.handle(IpcChannels.DOWNLOADS_CLEAR_COMPLETED, () => queue.clearCompleted())
 
+  // ── Édition média ──
+  ipcMain.handle(IpcChannels.MEDIA_CONVERT_MP3, (_e, id: string) => mediaEditor.convertToMp3(id))
+  ipcMain.handle(IpcChannels.MEDIA_TRIM, (_e, id: string, opts: TrimRequest) =>
+    mediaEditor.trim(id, opts)
+  )
+
   // ── Navigateur intégré ──
   ipcMain.handle(IpcChannels.BROWSER_NAVIGATE, (_e, url: string) => {
     if (mainWindow) browser.navigate(mainWindow, url)
@@ -165,6 +175,8 @@ app.whenReady().then(() => {
     onProgress: (p) => send(IpcEvents.DOWNLOAD_PROGRESS, p),
     onUpdated: (item) => send(IpcEvents.DOWNLOAD_UPDATED, item)
   })
+  ffmpeg = new FFmpeg(binaries)
+  mediaEditor = new MediaEditor(db, ffmpeg, (item) => send(IpcEvents.DOWNLOAD_UPDATED, item))
   cookieBridge = new CookieBridge(BROWSER_PARTITION)
   browser = new BrowserService(BROWSER_PARTITION, {
     onNav: (state) => send(IpcEvents.BROWSER_NAV, state),
@@ -189,6 +201,7 @@ app.whenReady().then(() => {
 
 app.on('before-quit', () => {
   queue?.killAll()
+  ffmpeg?.killAll()
   db?.close()
 })
 

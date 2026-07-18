@@ -20,6 +20,7 @@ import { Downloads } from '@screens/Downloads'
 import { Setup } from '@screens/Setup'
 import { Settings } from '@screens/Settings'
 import { Browser } from '@screens/Browser'
+import { MyFiles } from '@screens/MyFiles'
 
 const NAV: { key: Screen; label: string; icon: typeof HomeIcon }[] = [
   { key: 'home', label: 'Accueil', icon: HomeIcon },
@@ -156,6 +157,8 @@ function App(): React.JSX.Element {
             <Settings />
           ) : screen === 'browser' ? (
             <Browser />
+          ) : screen === 'files' ? (
+            <MyFiles />
           ) : (
             <Placeholder screen={screen} />
           )}

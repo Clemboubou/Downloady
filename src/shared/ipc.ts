@@ -37,6 +37,10 @@ export const IpcChannels = {
   DOWNLOADS_LIST: 'download:list',
   DOWNLOADS_CLEAR_COMPLETED: 'download:clear-completed',
 
+  // Édition média
+  MEDIA_CONVERT_MP3: 'media:convert-mp3',
+  MEDIA_TRIM: 'media:trim',
+
   // Navigateur intégré
   BROWSER_NAVIGATE: 'browser:navigate',
   BROWSER_BACK: 'browser:back',
@@ -240,6 +244,14 @@ export interface DownloadItem {
   filePath: string | null
   errorMessage: string | null
   createdAt: number
+}
+
+/** Options de découpe (trim). */
+export interface TrimRequest {
+  start: number
+  end: number
+  fadeIn: number
+  fadeOut: number
 }
 
 /** Progression poussée pendant un téléchargement. */

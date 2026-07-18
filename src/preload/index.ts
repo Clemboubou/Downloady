@@ -5,6 +5,7 @@ import type {
   DownloadItem,
   DownloadRequest,
   MediaInfo,
+  Rect,
   SettingsData
 } from '../shared/ipc'
 
@@ -56,6 +57,23 @@ const api = {
     clearCompleted: (): Promise<void> =>
       ipcRenderer.invoke(IpcChannels.DOWNLOADS_CLEAR_COMPLETED)
   },
+  browser: {
+    navigate: (url: string): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_NAVIGATE, url),
+    back: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_BACK),
+    forward: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_FORWARD),
+    reload: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_RELOAD),
+    stop: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_STOP),
+    setBounds: (rect: Rect): Promise<void> =>
+      ipcRenderer.invoke(IpcChannels.BROWSER_SET_BOUNDS, rect),
+    show: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_SHOW),
+    hide: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_HIDE),
+    clearMedia: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_CLEAR_MEDIA),
+    downloadMedia: (media: {
+      url: string
+      title: string
+      pageUrl: string
+    }): Promise<DownloadItem> => ipcRenderer.invoke(IpcChannels.BROWSER_DOWNLOAD_MEDIA, media)
+  },
   events: {
     onDownloadProgress: (cb: (p: unknown) => void): Unsubscribe => {
       const l = (_: unknown, p: unknown): void => cb(p)
@@ -71,6 +89,16 @@ const api = {
       const l = (_: unknown, p: unknown): void => cb(p)
       ipcRenderer.on(IpcEvents.BIN_PROGRESS, l)
       return () => ipcRenderer.removeListener(IpcEvents.BIN_PROGRESS, l)
+    },
+    onBrowserNav: (cb: (s: unknown) => void): Unsubscribe => {
+      const l = (_: unknown, p: unknown): void => cb(p)
+      ipcRenderer.on(IpcEvents.BROWSER_NAV, l)
+      return () => ipcRenderer.removeListener(IpcEvents.BROWSER_NAV, l)
+    },
+    onBrowserMedia: (cb: (m: unknown) => void): Unsubscribe => {
+      const l = (_: unknown, p: unknown): void => cb(p)
+      ipcRenderer.on(IpcEvents.BROWSER_MEDIA, l)
+      return () => ipcRenderer.removeListener(IpcEvents.BROWSER_MEDIA, l)
     }
   }
 }

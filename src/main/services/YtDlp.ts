@@ -206,6 +206,8 @@ export class YtDlp {
       mergeFormat?: string
       subtitleLang?: string | null
       clientIndex?: number
+      cookieFile?: string | null
+      userAgent?: string | null
       extraArgs?: string[]
     },
     handlers: {
@@ -242,6 +244,9 @@ export class YtDlp {
     ]
     if (opts.mergeFormat) args.push('--merge-output-format', opts.mergeFormat)
     if (opts.subtitleLang) args.push('--write-subs', '--sub-langs', opts.subtitleLang, '--embed-subs')
+    // Cookies + UA de la session navigateur (cohérence anti-blocage).
+    if (opts.cookieFile) args.push('--cookies', opts.cookieFile)
+    if (opts.userAgent) args.push('--user-agent', opts.userAgent)
     if (opts.extraArgs) args.push(...opts.extraArgs)
     args.push('--', opts.url)
 

@@ -3,12 +3,16 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type { DownloadRequest } from '../shared/ipc'
-import type { SettingsData } from '../shared/ipc'
+import type { SettingsData, Rect } from '../shared/ipc'
 import { BinaryManager } from './services/BinaryManager'
 import { YtDlp } from './services/YtDlp'
 import { DownloadsDB } from './services/DownloadsDB'
 import { DownloadQueue } from './services/DownloadQueue'
 import { Settings } from './services/Settings'
+import { BrowserService } from './services/BrowserService'
+import { CookieBridge } from './services/CookieBridge'
+
+const BROWSER_PARTITION = 'persist:downloady-browser'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -18,6 +22,8 @@ let db: DownloadsDB
 let ytdlp: YtDlp
 let queue: DownloadQueue
 let settings: Settings
+let browser: BrowserService
+let cookieBridge: CookieBridge
 
 function send(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -107,6 +113,40 @@ function registerHandlers(): void {
   ipcMain.handle(IpcChannels.DOWNLOAD_RETRY, (_e, id: string) => queue.retry(id))
   ipcMain.handle(IpcChannels.DOWNLOADS_LIST, () => queue.list())
   ipcMain.handle(IpcChannels.DOWNLOADS_CLEAR_COMPLETED, () => queue.clearCompleted())
+
+  // ── Navigateur intégré ──
+  ipcMain.handle(IpcChannels.BROWSER_NAVIGATE, (_e, url: string) => {
+    if (mainWindow) browser.navigate(mainWindow, url)
+  })
+  ipcMain.handle(IpcChannels.BROWSER_BACK, () => browser.back())
+  ipcMain.handle(IpcChannels.BROWSER_FORWARD, () => browser.forward())
+  ipcMain.handle(IpcChannels.BROWSER_RELOAD, () => browser.reload())
+  ipcMain.handle(IpcChannels.BROWSER_STOP, () => browser.stop())
+  ipcMain.handle(IpcChannels.BROWSER_SET_BOUNDS, (_e, rect: Rect) => browser.setBounds(rect))
+  ipcMain.handle(IpcChannels.BROWSER_SHOW, () => {
+    if (mainWindow) browser.show(mainWindow)
+  })
+  ipcMain.handle(IpcChannels.BROWSER_HIDE, () => browser.hide())
+  ipcMain.handle(IpcChannels.BROWSER_CLEAR_MEDIA, () => browser.clearMedia())
+  ipcMain.handle(
+    IpcChannels.BROWSER_DOWNLOAD_MEDIA,
+    async (_e, media: { url: string; title: string; pageUrl: string }) => {
+      // Réutilise les cookies + UA de la session navigateur (anti-blocage).
+      const cookieFile = await cookieBridge.exportForUrl(media.url).catch(() => null)
+      const userAgent = cookieBridge.userAgent()
+      return queue.add({
+        url: media.url,
+        title: media.title || media.url,
+        thumbnail: null,
+        formatSelector: 'best',
+        ext: 'mp4',
+        actionType: 'progressive',
+        subtitleLang: null,
+        cookieFile,
+        userAgent
+      })
+    }
+  )
 }
 
 app.whenReady().then(() => {
@@ -122,6 +162,11 @@ app.whenReady().then(() => {
   queue = new DownloadQueue(ytdlp, db, settings, {
     onProgress: (p) => send(IpcEvents.DOWNLOAD_PROGRESS, p),
     onUpdated: (item) => send(IpcEvents.DOWNLOAD_UPDATED, item)
+  })
+  cookieBridge = new CookieBridge(BROWSER_PARTITION)
+  browser = new BrowserService(BROWSER_PARTITION, {
+    onNav: (state) => send(IpcEvents.BROWSER_NAV, state),
+    onMedia: (media) => send(IpcEvents.BROWSER_MEDIA, media)
   })
 
   registerHandlers()

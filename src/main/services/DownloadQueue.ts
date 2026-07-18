@@ -16,6 +16,8 @@ interface JobRuntime {
   clientIndex: number
   autoRetryCount: number
   retryTimer?: NodeJS.Timeout
+  cookieFile?: string | null
+  userAgent?: string | null
 }
 
 /**
@@ -63,7 +65,12 @@ export class DownloadQueue {
       createdAt: Date.now()
     }
     this.db.insert(item)
-    this.runtime.set(item.id, { clientIndex: 0, autoRetryCount: 0 })
+    this.runtime.set(item.id, {
+      clientIndex: 0,
+      autoRetryCount: 0,
+      cookieFile: req.cookieFile ?? null,
+      userAgent: req.userAgent ?? null
+    })
     this.cb.onUpdated(item)
     this.tick()
     return item
@@ -148,7 +155,9 @@ export class DownloadQueue {
         outputTemplate,
         mergeFormat,
         subtitleLang: item.subtitleLang,
-        clientIndex: rt.clientIndex
+        clientIndex: rt.clientIndex,
+        cookieFile: rt.cookieFile,
+        userAgent: rt.userAgent
       },
       {
         onProgress: (p) => {

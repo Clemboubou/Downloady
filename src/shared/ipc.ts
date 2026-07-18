@@ -33,15 +33,53 @@ export const IpcChannels = {
   DOWNLOAD_REMOVE: 'download:remove',
   DOWNLOAD_RETRY: 'download:retry',
   DOWNLOADS_LIST: 'download:list',
-  DOWNLOADS_CLEAR_COMPLETED: 'download:clear-completed'
+  DOWNLOADS_CLEAR_COMPLETED: 'download:clear-completed',
+
+  // Navigateur intégré
+  BROWSER_NAVIGATE: 'browser:navigate',
+  BROWSER_BACK: 'browser:back',
+  BROWSER_FORWARD: 'browser:forward',
+  BROWSER_RELOAD: 'browser:reload',
+  BROWSER_STOP: 'browser:stop',
+  BROWSER_SET_BOUNDS: 'browser:set-bounds',
+  BROWSER_SHOW: 'browser:show',
+  BROWSER_HIDE: 'browser:hide',
+  BROWSER_CLEAR_MEDIA: 'browser:clear-media',
+  BROWSER_DOWNLOAD_MEDIA: 'browser:download-media'
 } as const
 
 /** Événements poussés main → renderer. */
 export const IpcEvents = {
   DOWNLOAD_PROGRESS: 'download:progress',
   DOWNLOAD_UPDATED: 'download:updated',
-  BIN_PROGRESS: 'bin:progress'
+  BIN_PROGRESS: 'bin:progress',
+  BROWSER_NAV: 'browser:nav',
+  BROWSER_MEDIA: 'browser:media'
 } as const
+
+/** État de navigation du navigateur intégré. */
+export interface BrowserNavState {
+  url: string
+  title: string
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+}
+
+/** Un média détecté par le navigateur intégré. */
+export interface DetectedMedia {
+  url: string
+  type: string
+  pageUrl: string
+  pageTitle: string
+}
+
+export interface Rect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
 
 /** État d'un binaire géré par l'app. */
 export interface BinaryStatus {
@@ -147,6 +185,10 @@ export interface DownloadRequest {
   /** Type d'action (merge vidéo+audio, audio seul, etc.). */
   actionType: 'video' | 'audio' | 'progressive'
   subtitleLang: string | null
+  /** Fichier cookies Netscape (session navigateur) — optionnel. */
+  cookieFile?: string | null
+  /** User-Agent à utiliser (cohérent avec les cookies) — optionnel. */
+  userAgent?: string | null
 }
 
 export type DownloadStatus =

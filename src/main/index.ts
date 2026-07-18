@@ -3,10 +3,12 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type { DownloadRequest } from '../shared/ipc'
+import type { SettingsData } from '../shared/ipc'
 import { BinaryManager } from './services/BinaryManager'
 import { YtDlp } from './services/YtDlp'
 import { DownloadsDB } from './services/DownloadsDB'
 import { DownloadQueue } from './services/DownloadQueue'
+import { Settings } from './services/Settings'
 
 let mainWindow: BrowserWindow | null = null
 
@@ -15,6 +17,7 @@ let binaries: BinaryManager
 let db: DownloadsDB
 let ytdlp: YtDlp
 let queue: DownloadQueue
+let settings: Settings
 
 function send(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -81,9 +84,16 @@ function registerHandlers(): void {
     return binaries.status()
   })
   ipcMain.handle(IpcChannels.BIN_UPDATE_YTDLP, async () => {
-    const v = await binaries.updateYtdlp((p) => send(IpcEvents.BIN_PROGRESS, p))
+    const v = await binaries.updateYtdlp(
+      (p) => send(IpcEvents.BIN_PROGRESS, p),
+      settings.get('ytdlpChannel')
+    )
     return v
   })
+
+  // ── Réglages ──
+  ipcMain.handle(IpcChannels.SETTINGS_GET, () => settings.getAll())
+  ipcMain.handle(IpcChannels.SETTINGS_SET, (_e, patch: Partial<SettingsData>) => settings.set(patch))
 
   // ── Extraction ──
   ipcMain.handle(IpcChannels.ANALYZE_URL, (_e, url: string) => ytdlp.analyze(url))
@@ -104,17 +114,26 @@ app.whenReady().then(() => {
   app.on('browser-window-created', (_, window) => optimizer.watchWindowShortcuts(window))
 
   // Init des services.
+  settings = new Settings()
   binaries = new BinaryManager()
   db = new DownloadsDB()
   db.reconcile()
-  ytdlp = new YtDlp(binaries)
-  queue = new DownloadQueue(ytdlp, db, {
+  ytdlp = new YtDlp(binaries, settings)
+  queue = new DownloadQueue(ytdlp, db, settings, {
     onProgress: (p) => send(IpcEvents.DOWNLOAD_PROGRESS, p),
     onUpdated: (item) => send(IpcEvents.DOWNLOAD_UPDATED, item)
   })
 
   registerHandlers()
   createWindow()
+
+  // Tâches de fond, non bloquantes.
+  if (binaries.hasYtdlp()) {
+    binaries.ensureDeno((p) => send(IpcEvents.BIN_PROGRESS, p)).catch(() => {})
+    if (settings.get('autoUpdateYtdlp')) {
+      binaries.updateYtdlp(undefined, settings.get('ytdlpChannel')).catch(() => {})
+    }
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

@@ -1,11 +1,13 @@
 import { spawn, execFile } from 'child_process'
 import { promisify } from 'util'
+import { delimiter } from 'path'
 import type { BinaryManager } from './BinaryManager'
+import type { Settings } from './Settings'
 import type { MediaFormat, MediaInfo, SubtitleTrack } from '../../shared/ipc'
+import { isYoutube } from './errors'
 
 const execFileAsync = promisify(execFile)
 
-/** Rejette une valeur URL non fiable qui pourrait être interprétée comme un flag. */
 function assertSafeUrl(url: string): void {
   if (typeof url !== 'string' || url.length === 0) throw new Error('URL vide')
   if (url.startsWith('-')) throw new Error('URL invalide (commence par -)')
@@ -20,7 +22,6 @@ function assertSafeUrl(url: string): void {
   }
 }
 
-/** Ligne brute de progression émise par notre --progress-template. */
 export interface RawProgress {
   status: string
   downloadedBytes: number
@@ -39,41 +40,82 @@ function num(v: string | undefined): number | null {
   return Number.isFinite(n) ? n : null
 }
 
-/** Handle d'un téléchargement en cours (permet pause/annulation). */
 export interface RunningDownload {
   kill: () => void
 }
 
+/** Ordre des clients YouTube essayés en secours (le premier = défaut yt-dlp). */
+export const YT_CLIENT_FALLBACK = ['', 'tv,mweb', 'android_vr,web_safari']
+
 /**
- * Pilote yt-dlp en subprocess. Deux usages : analyse (--dump-single-json) et
- * téléchargement (--progress-template parseable). Toujours args en tableau,
- * shell:false, `--` avant l'URL.
+ * Pilote yt-dlp en subprocess. Intègre les réglages (proxy, cookies, PATH Deno)
+ * et un système de client YouTube de secours.
  */
 export class YtDlp {
-  constructor(private readonly bin: BinaryManager) {}
+  constructor(
+    private readonly bin: BinaryManager,
+    private readonly settings: Settings
+  ) {}
 
-  private baseEnvArgs(): string[] {
-    // Pointe yt-dlp vers notre ffmpeg géré.
-    return ['--ffmpeg-location', this.bin.ffmpegDir]
+  /** Env des subprocess : ajoute le dossier bin au PATH (pour que yt-dlp trouve Deno/ffmpeg). */
+  private env(): NodeJS.ProcessEnv {
+    const path = `${this.bin.dir}${delimiter}${process.env.PATH ?? ''}`
+    return { ...process.env, PATH: path, Path: path }
   }
 
-  /** Analyse une URL et renvoie des métadonnées normalisées pour l'UI. */
+  /** Arguments communs dérivés des réglages (proxy, cookies, ffmpeg). */
+  private settingsArgs(): string[] {
+    const args = ['--ffmpeg-location', this.bin.ffmpegDir]
+    const proxy = this.settings.get('proxy')
+    if (proxy) args.push('--proxy', proxy)
+    const cookies = this.settings.get('cookiesFromBrowser')
+    if (cookies) args.push('--cookies-from-browser', cookies)
+    return args
+  }
+
+  private clientArgs(url: string, client: string): string[] {
+    if (!client || !isYoutube(url)) return []
+    return ['--extractor-args', `youtube:player_client=${client}`]
+  }
+
+  /** Clients à essayer selon l'URL et le réglage. */
+  private clients(url: string): string[] {
+    if (isYoutube(url) && this.settings.get('youtubeClientFallback')) return YT_CLIENT_FALLBACK
+    return ['']
+  }
+
+  /** Analyse une URL. Essaie plusieurs clients YouTube en secours si besoin. */
   async analyze(url: string): Promise<MediaInfo> {
     assertSafeUrl(url)
+    const clients = this.clients(url)
+    let lastErr: unknown
+    for (const client of clients) {
+      try {
+        return await this.runAnalyze(url, client)
+      } catch (e) {
+        lastErr = e
+        // continue vers le client suivant
+      }
+    }
+    throw lastErr instanceof Error ? lastErr : new Error('Analyse impossible')
+  }
+
+  private async runAnalyze(url: string, client: string): Promise<MediaInfo> {
     const args = [
       '--dump-single-json',
       '--no-warnings',
       '--no-playlist',
-      ...this.baseEnvArgs(),
+      ...this.settingsArgs(),
+      ...this.clientArgs(url, client),
       '--',
       url
     ]
     const { stdout } = await execFileAsync(this.bin.ytdlpPath, args, {
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 120_000
+      maxBuffer: 128 * 1024 * 1024,
+      timeout: 120_000,
+      env: this.env()
     })
-    const raw = JSON.parse(stdout)
-    return this.normalize(raw, url)
+    return this.normalize(JSON.parse(stdout), url)
   }
 
   private normalize(raw: any, url: string): MediaInfo {
@@ -82,7 +124,6 @@ export class YtDlp {
     const formats: MediaFormat[] = Array.isArray(raw.formats)
       ? raw.formats
           .filter((f: any) => f.url || f.format_id)
-          // Exclure les storyboards / miniatures animées (pas du média téléchargeable).
           .filter((f: any) => f.protocol !== 'mhtml' && f.ext !== 'mhtml')
           .filter((f: any) => !(f.vcodec === 'none' && f.acodec === 'none'))
           .map((f: any): MediaFormat => {
@@ -149,9 +190,13 @@ export class YtDlp {
     }
   }
 
+  /** Nombre de clients de secours disponibles pour une URL (pour la logique de retry). */
+  fallbackClientCount(url: string): number {
+    return this.clients(url).length
+  }
+
   /**
-   * Démarre un téléchargement. Émet la progression via onProgress, le chemin
-   * final via onFilePath. Renvoie un handle pour tuer le process (pause/cancel).
+   * Démarre un téléchargement. `clientIndex` sélectionne le client YouTube de secours.
    */
   start(
     opts: {
@@ -160,6 +205,7 @@ export class YtDlp {
       outputTemplate: string
       mergeFormat?: string
       subtitleLang?: string | null
+      clientIndex?: number
       extraArgs?: string[]
     },
     handlers: {
@@ -170,6 +216,9 @@ export class YtDlp {
     }
   ): RunningDownload {
     assertSafeUrl(opts.url)
+
+    const clients = this.clients(opts.url)
+    const client = clients[Math.min(opts.clientIndex ?? 0, clients.length - 1)] ?? ''
 
     const args = [
       '--newline',
@@ -186,18 +235,17 @@ export class YtDlp {
       '10',
       '--fragment-retries',
       '20',
-      ...this.baseEnvArgs(),
+      ...this.settingsArgs(),
+      ...this.clientArgs(opts.url, client),
       '-o',
       opts.outputTemplate
     ]
     if (opts.mergeFormat) args.push('--merge-output-format', opts.mergeFormat)
-    if (opts.subtitleLang) {
-      args.push('--write-subs', '--sub-langs', opts.subtitleLang, '--embed-subs')
-    }
+    if (opts.subtitleLang) args.push('--write-subs', '--sub-langs', opts.subtitleLang, '--embed-subs')
     if (opts.extraArgs) args.push(...opts.extraArgs)
     args.push('--', opts.url)
 
-    const child = spawn(this.bin.ytdlpPath, args, { windowsHide: true })
+    const child = spawn(this.bin.ytdlpPath, args, { windowsHide: true, env: this.env() })
     let stderrTail = ''
 
     const handleLine = (line: string): void => {
@@ -230,7 +278,7 @@ export class YtDlp {
 
     child.on('error', (err) => handlers.onError?.(err.message))
     child.on('close', (code, signal) => {
-      if (signal) return // tué volontairement (pause/cancel) — géré par l'appelant
+      if (signal) return
       if (code === 0) handlers.onDone?.()
       else handlers.onError?.(stderrTail.trim() || `yt-dlp a quitté avec le code ${code}`)
     })

@@ -26,7 +26,10 @@ export function Setup({ onReady }: { onReady: () => void }): React.JSX.Element {
     setError(null)
     try {
       const status = await window.downloady.binaries.ensure()
-      const ok = status.every((s) => s.installed)
+      // Deno est optionnel : seuls yt-dlp et ffmpeg sont indispensables.
+      const ok = status
+        .filter((s) => s.name === 'yt-dlp' || s.name === 'ffmpeg')
+        .every((s) => s.installed)
       if (ok) onReady()
       else setError('Certains composants n’ont pas pu être installés.')
     } catch (e) {

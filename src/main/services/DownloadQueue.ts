@@ -3,41 +3,45 @@ import { app } from 'electron'
 import { randomUUID } from 'crypto'
 import type { YtDlp, RunningDownload } from './YtDlp'
 import type { DownloadsDB } from './DownloadsDB'
+import type { Settings } from './Settings'
 import type { DownloadItem, DownloadProgress, DownloadRequest, DownloadStatus } from '../../shared/ipc'
+import { classifyError, isRetriable, userMessage } from './errors'
 
 interface QueueCallbacks {
   onProgress: (p: DownloadProgress) => void
   onUpdated: (item: DownloadItem) => void
 }
 
+interface JobRuntime {
+  clientIndex: number
+  autoRetryCount: number
+  retryTimer?: NodeJS.Timeout
+}
+
 /**
- * File de téléchargements avec limiteur de concurrence maison.
- * Un child yt-dlp par job ; pause = kill (reprise via -c) ; persistance SQLite.
+ * File de téléchargements : limiteur de concurrence maison, un child yt-dlp par
+ * job, fallback client YouTube et auto-retry (avec exclusions cancel/pause).
  */
 export class DownloadQueue {
-  private concurrency = 3
-  private downloadDir: string
   private active = new Map<string, RunningDownload>()
+  private runtime = new Map<string, JobRuntime>()
   private lastPersist = new Map<string, number>()
 
   constructor(
     private readonly ytdlp: YtDlp,
     private readonly db: DownloadsDB,
+    private readonly settings: Settings,
     private readonly cb: QueueCallbacks
-  ) {
-    this.downloadDir = join(app.getPath('downloads'), 'Downloady')
+  ) {}
+
+  private get concurrency(): number {
+    return this.settings.get('concurrency')
   }
 
-  setConcurrency(n: number): void {
-    this.concurrency = Math.max(1, Math.min(10, n))
-    this.tick()
+  private get downloadDir(): string {
+    return this.settings.get('downloadDir') ?? join(app.getPath('downloads'), 'Downloady')
   }
 
-  setDownloadDir(dir: string): void {
-    this.downloadDir = dir
-  }
-
-  /** Ajoute une requête à la file et démarre si un slot est libre. */
   add(req: DownloadRequest): DownloadItem {
     const item: DownloadItem = {
       id: randomUUID().slice(0, 12),
@@ -59,12 +63,14 @@ export class DownloadQueue {
       createdAt: Date.now()
     }
     this.db.insert(item)
+    this.runtime.set(item.id, { clientIndex: 0, autoRetryCount: 0 })
     this.cb.onUpdated(item)
     this.tick()
     return item
   }
 
   pause(id: string): void {
+    this.clearRetryTimer(id)
     const running = this.active.get(id)
     if (running) {
       running.kill()
@@ -84,19 +90,23 @@ export class DownloadQueue {
   }
 
   retry(id: string): void {
-    const item = this.db.get(id)
-    if (!item) return
+    if (!this.db.get(id)) return
+    this.clearRetryTimer(id)
+    // Retry manuel : budget d'auto-retry et client réinitialisés.
+    this.runtime.set(id, { clientIndex: 0, autoRetryCount: 0 })
     this.db.setStatus(id, 'pending', null)
     this.emitUpdated(id)
     this.tick()
   }
 
   cancel(id: string): void {
+    this.clearRetryTimer(id)
     const running = this.active.get(id)
     if (running) {
       running.kill()
       this.active.delete(id)
     }
+    this.runtime.delete(id)
     this.db.remove(id)
     this.tick()
   }
@@ -109,23 +119,21 @@ export class DownloadQueue {
     return this.db.all()
   }
 
-  private countActive(): number {
-    return this.active.size
-  }
-
-  /** Démarre autant de jobs pending que la concurrence l'autorise. */
   private tick(): void {
-    if (this.countActive() >= this.concurrency) return
+    if (this.active.size >= this.concurrency) return
     const pending = this.db.all().filter((d) => d.status === 'pending')
     for (const item of pending) {
-      if (this.countActive() >= this.concurrency) break
+      if (this.active.size >= this.concurrency) break
       if (this.active.has(item.id)) continue
       this.startJob(item)
     }
   }
 
   private startJob(item: DownloadItem): void {
-    const outputTemplate = join(this.downloadDir, '%(title).200B [%(id)s].%(ext)s')
+    const rt = this.runtime.get(item.id) ?? { clientIndex: 0, autoRetryCount: 0 }
+    this.runtime.set(item.id, rt)
+
+    const outputTemplate = join(this.downloadDir, this.settings.get('filenameTemplate'))
     const mergeFormat = item.actionType === 'video' ? 'mp4' : undefined
 
     this.db.setStatus(item.id, 'downloading')
@@ -139,7 +147,8 @@ export class DownloadQueue {
         formatSelector: item.formatSelector,
         outputTemplate,
         mergeFormat,
-        subtitleLang: item.subtitleLang
+        subtitleLang: item.subtitleLang,
+        clientIndex: rt.clientIndex
       },
       {
         onProgress: (p) => {
@@ -164,26 +173,81 @@ export class DownloadQueue {
         },
         onDone: () => {
           this.active.delete(item.id)
-          const path = finalPath ?? ''
-          this.db.setCompleted(item.id, path)
+          this.db.setCompleted(item.id, finalPath ?? '')
           this.emitUpdated(item.id)
           this.tick()
         },
-        onError: (message) => {
-          this.active.delete(item.id)
-          this.db.setStatus(item.id, 'error', message)
-          this.emitUpdated(item.id)
-          this.tick()
-        }
+        onError: (message) => this.handleError(item.id, message)
       }
     )
     this.active.set(item.id, running)
   }
 
+  private handleError(id: string, message: string): void {
+    this.active.delete(id)
+    // Exclusion : si l'utilisateur a bougé la ligne entre-temps, ne rien faire.
+    const item = this.db.get(id)
+    if (!item || item.status !== 'downloading') {
+      this.tick()
+      return
+    }
+
+    const rt = this.runtime.get(id) ?? { clientIndex: 0, autoRetryCount: 0 }
+    const kind = classifyError(message)
+
+    // 1) Fallback client YouTube (tv, mweb…) tant qu'il en reste.
+    const clientCount = this.ytdlp.fallbackClientCount(item.url)
+    if (isRetriable(kind) && rt.clientIndex + 1 < clientCount) {
+      rt.clientIndex += 1
+      this.runtime.set(id, rt)
+      this.db.setStatus(id, 'pending', null)
+      this.emitUpdated(id)
+      this.tick()
+      return
+    }
+
+    // 2) Auto-retry planifié (si activé et sous le plafond).
+    if (
+      this.settings.get('autoRetryEnabled') &&
+      rt.autoRetryCount < this.settings.get('autoRetryMaxAttempts')
+    ) {
+      rt.autoRetryCount += 1
+      rt.clientIndex = 0
+      this.runtime.set(id, rt)
+      const delay = this.settings.get('autoRetryIntervalSec') * 1000
+      this.db.setStatus(
+        id,
+        'error',
+        `Nouvelle tentative ${rt.autoRetryCount}/${this.settings.get('autoRetryMaxAttempts')}…`
+      )
+      this.emitUpdated(id)
+      rt.retryTimer = setTimeout(() => {
+        if (this.db.get(id)?.status === 'error') {
+          this.db.setStatus(id, 'pending', null)
+          this.emitUpdated(id)
+          this.tick()
+        }
+      }, delay)
+      return
+    }
+
+    // 3) Échec définitif.
+    this.db.setStatus(id, 'error', userMessage(kind, message))
+    this.emitUpdated(id)
+    this.tick()
+  }
+
+  private clearRetryTimer(id: string): void {
+    const rt = this.runtime.get(id)
+    if (rt?.retryTimer) {
+      clearTimeout(rt.retryTimer)
+      rt.retryTimer = undefined
+    }
+  }
+
   private persistThrottled(id: string, p: DownloadProgress): void {
     const now = Date.now()
-    const last = this.lastPersist.get(id) ?? 0
-    if (now - last < 1000) return
+    if (now - (this.lastPersist.get(id) ?? 0) < 1000) return
     this.lastPersist.set(id, now)
     this.db.updateProgress(id, {
       status: p.status,
@@ -200,8 +264,8 @@ export class DownloadQueue {
     if (item) this.cb.onUpdated(item)
   }
 
-  /** Tue tous les process en cours (fermeture de l'app). */
   killAll(): void {
+    for (const rt of this.runtime.values()) if (rt.retryTimer) clearTimeout(rt.retryTimer)
     for (const r of this.active.values()) r.kill()
     this.active.clear()
   }

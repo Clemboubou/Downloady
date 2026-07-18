@@ -31,6 +31,13 @@ const FFMPEG_ARCHIVE: Record<Platform, string | null> = {
   mac: null // macOS : evermeet.cx, géré séparément si besoin
 }
 
+// Deno : runtime JS pour résoudre le challenge nsig de YouTube.
+const DENO_ARCHIVE: Record<Platform, string> = {
+  win: 'deno-x86_64-pc-windows-msvc.zip',
+  mac: 'deno-aarch64-apple-darwin.zip',
+  linux: 'deno-x86_64-unknown-linux-gnu.zip'
+}
+
 export interface EnsureProgress {
   binary: string
   phase: 'download' | 'extract' | 'done'
@@ -59,12 +66,25 @@ export class BinaryManager {
     return this.binDir
   }
 
+  get denoPath(): string {
+    return join(this.binDir, this.platform === 'win' ? 'deno.exe' : 'deno')
+  }
+
+  /** Dossier des binaires, à injecter dans le PATH des subprocess (nsig via Deno). */
+  get dir(): string {
+    return this.binDir
+  }
+
   hasYtdlp(): boolean {
     return existsSync(this.ytdlpPath)
   }
 
   hasFfmpeg(): boolean {
     return existsSync(this.ffmpegPath)
+  }
+
+  hasDeno(): boolean {
+    return existsSync(this.denoPath)
   }
 
   async status(): Promise<BinaryStatus[]> {
@@ -81,6 +101,12 @@ export class BinaryManager {
         installed: this.hasFfmpeg(),
         version: ffVer,
         path: this.hasFfmpeg() ? this.ffmpegPath : null
+      },
+      {
+        name: 'deno',
+        installed: this.hasDeno(),
+        version: null,
+        path: this.hasDeno() ? this.denoPath : null
       }
     ]
   }
@@ -107,21 +133,50 @@ export class BinaryManager {
     }
   }
 
-  /** Télécharge ce qui manque. Idempotent. */
+  /** Télécharge ce qui manque (yt-dlp + ffmpeg, indispensables). Idempotent. */
   async ensureAll(onProgress?: (p: EnsureProgress) => void): Promise<void> {
     await mkdir(this.binDir, { recursive: true })
     if (!this.hasYtdlp()) await this.installYtdlp(onProgress)
     if (!this.hasFfmpeg()) await this.installFfmpeg(onProgress)
   }
 
-  /** Force la mise à jour de yt-dlp (via -U si présent, sinon re-téléchargement). */
-  async updateYtdlp(onProgress?: (p: EnsureProgress) => void): Promise<string | null> {
+  /** Deno est optionnel (résolution nsig YouTube) — échec non fatal. */
+  async ensureDeno(onProgress?: (p: EnsureProgress) => void): Promise<void> {
+    if (this.hasDeno()) return
+    try {
+      await mkdir(this.binDir, { recursive: true })
+      const archive = DENO_ARCHIVE[this.platform]
+      const zipPath = join(this.binDir, archive)
+      const url = `https://github.com/denoland/deno/releases/latest/download/${archive}`
+      await downloadFile(url, zipPath, ({ received, total }) =>
+        onProgress?.({ binary: 'deno', phase: 'download', received, total })
+      )
+      const tmpDir = join(this.binDir, 'deno-tmp')
+      await rm(tmpDir, { recursive: true, force: true })
+      await extract(zipPath, { dir: tmpDir })
+      const exe = this.platform === 'win' ? 'deno.exe' : 'deno'
+      await rename(join(tmpDir, exe), this.denoPath)
+      if (this.platform !== 'win') await chmod(this.denoPath, 0o755)
+      await rm(tmpDir, { recursive: true, force: true })
+      await rm(zipPath, { force: true })
+      onProgress?.({ binary: 'deno', phase: 'done' })
+    } catch {
+      /* non fatal : yt-dlp fonctionnera sans, avec un throttling possible sur certains formats */
+    }
+  }
+
+  /** Met à jour yt-dlp sur le canal choisi (via -U/--update-to, sinon re-téléchargement). */
+  async updateYtdlp(
+    onProgress?: (p: EnsureProgress) => void,
+    channel: 'stable' | 'nightly' = 'stable'
+  ): Promise<string | null> {
     if (this.hasYtdlp()) {
       try {
-        await execFileAsync(this.ytdlpPath, ['-U'], { timeout: 120_000 })
+        const args = channel === 'nightly' ? ['--update-to', 'nightly@latest'] : ['-U']
+        await execFileAsync(this.ytdlpPath, args, { timeout: 120_000 })
         return this.ytdlpVersion()
       } catch {
-        // fallback : re-télécharger la dernière release
+        // fallback : re-télécharger la dernière release stable
       }
     }
     await this.installYtdlp(onProgress)

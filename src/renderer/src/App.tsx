@@ -14,9 +14,11 @@ import {
 } from 'lucide-react'
 import { useUI, type Screen } from './stores/useUI'
 import { useDownloads } from './stores/useDownloads'
+import { useSettings } from './stores/useSettings'
 import { Home } from '@screens/Home'
 import { Downloads } from '@screens/Downloads'
 import { Setup } from '@screens/Setup'
+import { Settings } from '@screens/Settings'
 
 const NAV: { key: Screen; label: string; icon: typeof HomeIcon }[] = [
   { key: 'home', label: 'Accueil', icon: HomeIcon },
@@ -43,12 +45,32 @@ function App(): React.JSX.Element {
     window.downloady.app.getVersion().then(setVersion).catch(() => setVersion('?'))
     window.downloady.binaries
       .status()
-      .then((s) => setReady(s.every((b) => b.installed)))
+      .then((s) =>
+        setReady(
+          s
+            .filter((b) => b.name === 'yt-dlp' || b.name === 'ffmpeg')
+            .every((b) => b.installed)
+        )
+      )
       .catch(() => setReady(false))
   }, [])
 
   useEffect(() => {
-    if (ready) initDownloads()
+    if (ready) {
+      initDownloads()
+      // Applique le thème persisté au démarrage.
+      useSettings
+        .getState()
+        .load()
+        .then(() => {
+          const theme = useSettings.getState().data?.theme ?? 'dark'
+          const wantDark =
+            theme === 'dark' ||
+            (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          if (wantDark !== dark) toggleTheme()
+        })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, initDownloads])
 
   if (ready === null) {
@@ -129,6 +151,8 @@ function App(): React.JSX.Element {
             <Home />
           ) : screen === 'downloads' ? (
             <Downloads />
+          ) : screen === 'settings' ? (
+            <Settings />
           ) : (
             <Placeholder screen={screen} />
           )}

@@ -4,7 +4,8 @@ import type {
   BinaryStatus,
   DownloadItem,
   DownloadRequest,
-  MediaInfo
+  MediaInfo,
+  SettingsData
 } from '../shared/ipc'
 
 type Unsubscribe = () => void
@@ -34,6 +35,11 @@ const api = {
     status: (): Promise<BinaryStatus[]> => ipcRenderer.invoke(IpcChannels.BIN_STATUS),
     ensure: (): Promise<BinaryStatus[]> => ipcRenderer.invoke(IpcChannels.BIN_ENSURE),
     updateYtdlp: (): Promise<string | null> => ipcRenderer.invoke(IpcChannels.BIN_UPDATE_YTDLP)
+  },
+  settings: {
+    get: (): Promise<SettingsData> => ipcRenderer.invoke(IpcChannels.SETTINGS_GET),
+    set: (patch: Partial<SettingsData>): Promise<SettingsData> =>
+      ipcRenderer.invoke(IpcChannels.SETTINGS_SET, patch)
   },
   extract: {
     analyze: (url: string): Promise<MediaInfo> => ipcRenderer.invoke(IpcChannels.ANALYZE_URL, url)

@@ -21,6 +21,10 @@ export const IpcChannels = {
   BIN_UPDATE_YTDLP: 'bin:update-ytdlp',
 
   // Extraction / téléchargement
+  // Réglages
+  SETTINGS_GET: 'settings:get',
+  SETTINGS_SET: 'settings:set',
+
   ANALYZE_URL: 'extract:analyze',
   DOWNLOAD_START: 'download:start',
   DOWNLOAD_PAUSE: 'download:pause',
@@ -45,6 +49,49 @@ export interface BinaryStatus {
   installed: boolean
   version: string | null
   path: string | null
+}
+
+/** Réglages persistés de l'application. */
+export interface SettingsData {
+  /** Dossier de sortie ; null = <Téléchargements>/Downloady. */
+  downloadDir: string | null
+  /** Téléchargements simultanés (1–10). */
+  concurrency: number
+  /** Suffixe du template de nommage yt-dlp (-o). */
+  filenameTemplate: string
+  /** Canal de mise à jour yt-dlp. */
+  ytdlpChannel: 'stable' | 'nightly'
+  /** Mettre yt-dlp à jour au démarrage. */
+  autoUpdateYtdlp: boolean
+  /** Reprise automatique des échecs. */
+  autoRetryEnabled: boolean
+  autoRetryIntervalSec: number
+  autoRetryMaxAttempts: number
+  /** Proxy (http/https/socks5) ou chaîne vide. */
+  proxy: string
+  /** Navigateur source des cookies (''=aucun, 'firefox', 'chrome', 'edge'…). */
+  cookiesFromBrowser: string
+  /** Essayer d'autres clients YouTube en cas d'échec (tv, mweb…). */
+  youtubeClientFallback: boolean
+  /** Thème et langue (UI). */
+  theme: 'system' | 'light' | 'dark'
+  language: string
+}
+
+export const DEFAULT_SETTINGS: SettingsData = {
+  downloadDir: null,
+  concurrency: 3,
+  filenameTemplate: '%(title).200B [%(id)s].%(ext)s',
+  ytdlpChannel: 'stable',
+  autoUpdateYtdlp: true,
+  autoRetryEnabled: false,
+  autoRetryIntervalSec: 30,
+  autoRetryMaxAttempts: 3,
+  proxy: '',
+  cookiesFromBrowser: '',
+  youtubeClientFallback: true,
+  theme: 'dark',
+  language: 'fr'
 }
 
 /** Un format téléchargeable exposé par yt-dlp. */

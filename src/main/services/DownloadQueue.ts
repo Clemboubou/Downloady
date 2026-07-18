@@ -44,6 +44,11 @@ export class DownloadQueue {
     return this.settings.get('downloadDir') ?? join(app.getPath('downloads'), 'Downloady')
   }
 
+  /** Relance la file au démarrage (après réconciliation des lignes interrompues). */
+  kickstart(): void {
+    this.tick()
+  }
+
   add(req: DownloadRequest): DownloadItem {
     const item: DownloadItem = {
       id: randomUUID().slice(0, 12),
@@ -99,8 +104,15 @@ export class DownloadQueue {
   retry(id: string): void {
     if (!this.db.get(id)) return
     this.clearRetryTimer(id)
-    // Retry manuel : budget d'auto-retry et client réinitialisés.
-    this.runtime.set(id, { clientIndex: 0, autoRetryCount: 0 })
+    // Retry manuel : budget d'auto-retry et client réinitialisés, mais on PRÉSERVE
+    // les cookies + User-Agent de la session navigateur (contexte anti-blocage).
+    const prev = this.runtime.get(id)
+    this.runtime.set(id, {
+      clientIndex: 0,
+      autoRetryCount: 0,
+      cookieFile: prev?.cookieFile ?? null,
+      userAgent: prev?.userAgent ?? null
+    })
     this.db.setStatus(id, 'pending', null)
     this.emitUpdated(id)
     this.tick()

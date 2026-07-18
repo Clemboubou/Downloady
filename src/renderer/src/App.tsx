@@ -153,7 +153,11 @@ function App(): React.JSX.Element {
           ))}
           <div className="mt-auto flex flex-col items-center gap-2">
             <button
-              onClick={toggleTheme}
+              onClick={() => {
+                toggleTheme()
+                // Persiste le choix (clair/sombre) dans les réglages.
+                useSettings.getState().update({ theme: dark ? 'light' : 'dark' })
+              }}
               className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
               title="Thème"
             >

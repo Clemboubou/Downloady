@@ -64,12 +64,13 @@ export class YtDlp {
   }
 
   /** Arguments communs dérivés des réglages (proxy, cookies, ffmpeg, fragments). */
-  private settingsArgs(): string[] {
+  private settingsArgs(skipCookiesFromBrowser = false): string[] {
     const args = ['--ffmpeg-location', this.bin.ffmpegDir]
     const proxy = this.settings.get('proxy')
     if (proxy) args.push('--proxy', proxy)
     const cookies = this.settings.get('cookiesFromBrowser')
-    if (cookies) args.push('--cookies-from-browser', cookies)
+    // Un cookieFile de session (navigateur) prime sur cookies-from-browser (évite le conflit).
+    if (cookies && !skipCookiesFromBrowser) args.push('--cookies-from-browser', cookies)
     const frags = this.settings.get('concurrentFragments')
     if (frags && frags > 1) args.push('--concurrent-fragments', String(frags))
     return args
@@ -319,7 +320,7 @@ export class YtDlp {
       '10',
       '--fragment-retries',
       '20',
-      ...this.settingsArgs(),
+      ...this.settingsArgs(Boolean(opts.cookieFile)),
       ...this.clientArgs(opts.url, client),
       '-o',
       opts.outputTemplate

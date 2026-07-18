@@ -1,5 +1,6 @@
 import { app, shell, BrowserWindow, ipcMain, dialog } from 'electron'
 import { join, resolve } from 'path'
+import { rmSync } from 'fs'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type { DownloadRequest } from '../shared/ipc'
@@ -236,6 +237,9 @@ app.whenReady().then(() => {
   registerHandlers()
   createWindow()
 
+  // Relance les téléchargements réconciliés (repassés en pending au boot).
+  queue.kickstart()
+
   // Deep-link de démarrage à froid (Windows/Linux).
   forwardDeepLink(findProtocolArg(process.argv))
 
@@ -256,6 +260,12 @@ app.on('before-quit', () => {
   queue?.killAll()
   ffmpeg?.killAll()
   db?.close()
+  // Purge les cookies de session temporaires (confidentialité).
+  try {
+    rmSync(join(app.getPath('userData'), 'tmp'), { recursive: true, force: true })
+  } catch {
+    /* ignore */
+  }
 })
 
 app.on('window-all-closed', () => {

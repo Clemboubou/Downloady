@@ -44,6 +44,19 @@ export function Settings(): React.JSX.Element {
   const { data, load, update } = useSettings()
   const [bins, setBins] = useState<BinaryStatus[]>([])
   const [updating, setUpdating] = useState(false)
+  const [appUpdate, setAppUpdate] = useState<string>('')
+
+  const checkAppUpdate = async (): Promise<void> => {
+    setAppUpdate('Vérification…')
+    const s = (await window.downloady.updates.check()) as {
+      status: string
+      version: string | null
+      message: string | null
+    }
+    if (s.status === 'available') setAppUpdate(`Mise à jour disponible : v${s.version}`)
+    else if (s.status === 'none') setAppUpdate('Downloady est à jour.')
+    else setAppUpdate(s.message ?? 'Aucune mise à jour')
+  }
 
   useEffect(() => {
     if (!data) load()
@@ -224,6 +237,11 @@ export function Settings(): React.JSX.Element {
               <RefreshCw className="h-4 w-4" />
             )}
             Mettre à jour
+          </Button>
+        </Row>
+        <Row label="Version de l’application" hint={appUpdate || undefined}>
+          <Button variant="outline" size="sm" onClick={checkAppUpdate}>
+            <RefreshCw className="h-4 w-4" /> Vérifier
           </Button>
         </Row>
       </Card>

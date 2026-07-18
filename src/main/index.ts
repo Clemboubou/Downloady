@@ -103,6 +103,8 @@ function registerHandlers(): void {
 
   // ── Extraction ──
   ipcMain.handle(IpcChannels.ANALYZE_URL, (_e, url: string) => ytdlp.analyze(url))
+  ipcMain.handle(IpcChannels.ANALYZE_BULK, (_e, urls: string[]) => ytdlp.analyzeMany(urls))
+  ipcMain.handle(IpcChannels.EXPAND_PLAYLIST, (_e, url: string) => ytdlp.expandPlaylist(url))
 
   // ── Téléchargements ──
   ipcMain.handle(IpcChannels.DOWNLOAD_START, (_e, req: DownloadRequest) => queue.add(req))

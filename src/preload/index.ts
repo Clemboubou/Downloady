@@ -2,9 +2,11 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type {
   BinaryStatus,
+  BulkAnalyzeResult,
   DownloadItem,
   DownloadRequest,
   MediaInfo,
+  PlaylistExpansion,
   Rect,
   SettingsData
 } from '../shared/ipc'
@@ -43,7 +45,11 @@ const api = {
       ipcRenderer.invoke(IpcChannels.SETTINGS_SET, patch)
   },
   extract: {
-    analyze: (url: string): Promise<MediaInfo> => ipcRenderer.invoke(IpcChannels.ANALYZE_URL, url)
+    analyze: (url: string): Promise<MediaInfo> => ipcRenderer.invoke(IpcChannels.ANALYZE_URL, url),
+    analyzeBulk: (urls: string[]): Promise<BulkAnalyzeResult[]> =>
+      ipcRenderer.invoke(IpcChannels.ANALYZE_BULK, urls),
+    expandPlaylist: (url: string): Promise<PlaylistExpansion> =>
+      ipcRenderer.invoke(IpcChannels.EXPAND_PLAYLIST, url)
   },
   downloads: {
     start: (req: DownloadRequest): Promise<DownloadItem> =>

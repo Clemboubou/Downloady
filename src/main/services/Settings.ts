@@ -30,6 +30,7 @@ export class Settings {
     return {
       ...s,
       concurrency: clamp(s.concurrency, 1, 10, 3),
+      concurrentFragments: clamp(s.concurrentFragments, 1, 16, 4),
       autoRetryIntervalSec: clamp(s.autoRetryIntervalSec, 5, 3600, 30),
       autoRetryMaxAttempts: clamp(s.autoRetryMaxAttempts, 1, 20, 3),
       filenameTemplate: s.filenameTemplate?.trim() || DEFAULT_SETTINGS.filenameTemplate

@@ -63,13 +63,15 @@ export class YtDlp {
     return { ...process.env, PATH: path, Path: path }
   }
 
-  /** Arguments communs dérivés des réglages (proxy, cookies, ffmpeg). */
+  /** Arguments communs dérivés des réglages (proxy, cookies, ffmpeg, fragments). */
   private settingsArgs(): string[] {
     const args = ['--ffmpeg-location', this.bin.ffmpegDir]
     const proxy = this.settings.get('proxy')
     if (proxy) args.push('--proxy', proxy)
     const cookies = this.settings.get('cookiesFromBrowser')
     if (cookies) args.push('--cookies-from-browser', cookies)
+    const frags = this.settings.get('concurrentFragments')
+    if (frags && frags > 1) args.push('--concurrent-fragments', String(frags))
     return args
   }
 
@@ -193,6 +195,86 @@ export class YtDlp {
   /** Nombre de clients de secours disponibles pour une URL (pour la logique de retry). */
   fallbackClientCount(url: string): number {
     return this.clients(url).length
+  }
+
+  /** Analyse une liste d'URL avec une concurrence bornée (mode bulk). */
+  async analyzeMany(
+    urls: string[],
+    onResult?: (r: import('../../shared/ipc').BulkAnalyzeResult) => void
+  ): Promise<import('../../shared/ipc').BulkAnalyzeResult[]> {
+    const results: import('../../shared/ipc').BulkAnalyzeResult[] = new Array(urls.length)
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      while (cursor < urls.length) {
+        const i = cursor++
+        const url = urls[i]
+        let res: import('../../shared/ipc').BulkAnalyzeResult
+        try {
+          const info = await this.analyze(url)
+          const heights = [
+            ...new Set(
+              info.formats
+                .filter((f) => (f.kind === 'video' || f.kind === 'progressive') && f.height)
+                .map((f) => f.height as number)
+            )
+          ].sort((a, b) => b - a)
+          res = {
+            url,
+            status: 'ok',
+            title: info.title,
+            thumbnail: info.thumbnail,
+            heights,
+            hasAudio: info.formats.some((f) => f.kind === 'audio' || f.kind === 'progressive'),
+            error: null
+          }
+        } catch (e) {
+          res = {
+            url,
+            status: 'error',
+            title: null,
+            thumbnail: null,
+            heights: [],
+            hasAudio: false,
+            error: e instanceof Error ? e.message : 'Échec'
+          }
+        }
+        results[i] = res
+        onResult?.(res)
+      }
+    }
+    const pool = Array.from({ length: Math.min(4, urls.length) }, () => worker())
+    await Promise.all(pool)
+    return results
+  }
+
+  /** Développe une playlist en liste d'URL (mode flat, rapide). */
+  async expandPlaylist(url: string): Promise<import('../../shared/ipc').PlaylistExpansion> {
+    assertSafeUrl(url)
+    const args = [
+      '--flat-playlist',
+      '--dump-single-json',
+      '--no-warnings',
+      ...this.settingsArgs(),
+      '--',
+      url
+    ]
+    const { stdout } = await execFileAsync(this.bin.ytdlpPath, args, {
+      maxBuffer: 128 * 1024 * 1024,
+      timeout: 120_000,
+      env: this.env()
+    })
+    const raw = JSON.parse(stdout)
+    const entries = Array.isArray(raw.entries) ? raw.entries : []
+    return {
+      title: raw.title ?? 'Playlist',
+      entries: entries
+        .map((e: any) => ({
+          url: e.url ?? e.webpage_url ?? '',
+          title: e.title ?? e.id ?? '',
+          duration: e.duration ?? null
+        }))
+        .filter((e: any) => e.url)
+    }
   }
 
   /**

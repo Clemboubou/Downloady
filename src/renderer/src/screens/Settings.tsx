@@ -131,6 +131,16 @@ export function Settings(): React.JSX.Element {
             onChange={(e) => set('concurrency', Number(e.target.value))}
           />
         </Row>
+        <Row label="Fragments simultanés (HLS/DASH)" hint="1 à 16 — accélère les flux segmentés">
+          <input
+            type="number"
+            min={1}
+            max={16}
+            className={numberInput}
+            value={data.concurrentFragments}
+            onChange={(e) => set('concurrentFragments', Number(e.target.value))}
+          />
+        </Row>
       </Card>
 
       <Card title="Réseau">

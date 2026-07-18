@@ -4,6 +4,7 @@ import { Button } from '@components/ui/button'
 import { cn, formatBytes, formatDuration } from '@lib/utils'
 import { useDownloads } from '../stores/useDownloads'
 import { useUI } from '../stores/useUI'
+import { BulkPanel } from './BulkPanel'
 import type { DownloadRequest, MediaInfo } from '../../../shared/ipc'
 
 interface QualityOption {
@@ -65,6 +66,7 @@ export function Home(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<string>('best')
   const [subtitle, setSubtitle] = useState<string>('')
+  const [mode, setMode] = useState<'single' | 'bulk'>('single')
   const start = useDownloads((s) => s.start)
   const setScreen = useUI((s) => s.setScreen)
 
@@ -119,11 +121,36 @@ export function Home(): React.JSX.Element {
 
   return (
     <div className="mx-auto max-w-3xl">
-      <h1 className="text-2xl font-semibold">Télécharger un média</h1>
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold">Télécharger un média</h1>
+        {/* Sélecteur simple / en masse */}
+        <div className="no-drag flex rounded-md border border-border p-0.5 text-sm">
+          <button
+            onClick={() => setMode('single')}
+            className={cn('rounded px-3 py-1', mode === 'single' ? 'bg-accent' : 'text-muted-foreground')}
+          >
+            Simple
+          </button>
+          <button
+            onClick={() => setMode('bulk')}
+            className={cn('rounded px-3 py-1', mode === 'bulk' ? 'bg-accent' : 'text-muted-foreground')}
+          >
+            En masse
+          </button>
+        </div>
+      </div>
       <p className="mt-1 text-sm text-muted-foreground">
-        Colle l’URL d’une page contenant une vidéo, un son ou une image.
+        {mode === 'single'
+          ? 'Colle l’URL d’une page contenant une vidéo, un son ou une image.'
+          : 'Colle plusieurs URL (une par ligne) ou importe un fichier .txt/.csv.'}
       </p>
 
+      {mode === 'bulk' ? (
+        <div className="mt-6">
+          <BulkPanel />
+        </div>
+      ) : (
+        <>
       {/* Barre de saisie */}
       <div className="no-drag mt-6 flex items-center gap-2 rounded-lg border border-border bg-card p-2">
         <Search className="ml-1 h-4 w-4 shrink-0 text-muted-foreground" />
@@ -231,6 +258,8 @@ export function Home(): React.JSX.Element {
             </Button>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   )

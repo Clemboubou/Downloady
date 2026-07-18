@@ -26,6 +26,8 @@ export const IpcChannels = {
   SETTINGS_SET: 'settings:set',
 
   ANALYZE_URL: 'extract:analyze',
+  ANALYZE_BULK: 'extract:analyze-bulk',
+  EXPAND_PLAYLIST: 'extract:expand-playlist',
   DOWNLOAD_START: 'download:start',
   DOWNLOAD_PAUSE: 'download:pause',
   DOWNLOAD_RESUME: 'download:resume',
@@ -95,6 +97,8 @@ export interface SettingsData {
   downloadDir: string | null
   /** Téléchargements simultanés (1–10). */
   concurrency: number
+  /** Fragments HLS/DASH téléchargés en parallèle par téléchargement (1–16). */
+  concurrentFragments: number
   /** Suffixe du template de nommage yt-dlp (-o). */
   filenameTemplate: string
   /** Canal de mise à jour yt-dlp. */
@@ -119,6 +123,7 @@ export interface SettingsData {
 export const DEFAULT_SETTINGS: SettingsData = {
   downloadDir: null,
   concurrency: 3,
+  concurrentFragments: 4,
   filenameTemplate: '%(title).200B [%(id)s].%(ext)s',
   ytdlpChannel: 'stable',
   autoUpdateYtdlp: true,
@@ -172,6 +177,23 @@ export interface MediaInfo {
   subtitles: SubtitleTrack[]
   /** Entrées de playlist (mode flat). */
   entries: { id: string; title: string; url: string; duration: number | null }[]
+}
+
+/** Résultat d'analyse d'une URL en lot (léger). */
+export interface BulkAnalyzeResult {
+  url: string
+  status: 'ok' | 'error'
+  title: string | null
+  thumbnail: string | null
+  heights: number[]
+  hasAudio: boolean
+  error: string | null
+}
+
+/** Résultat d'expansion d'une playlist. */
+export interface PlaylistExpansion {
+  title: string
+  entries: { url: string; title: string; duration: number | null }[]
 }
 
 /** Requête de démarrage d'un téléchargement. */

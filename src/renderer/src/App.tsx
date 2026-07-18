@@ -1,17 +1,38 @@
 import { useEffect, useState } from 'react'
-import { Home, FolderDown, Download, Globe, Settings, Minus, Square, X, Moon, Sun } from 'lucide-react'
+import {
+  Home as HomeIcon,
+  FolderDown,
+  Download,
+  Globe,
+  Settings as SettingsIcon,
+  Minus,
+  Square,
+  X,
+  Moon,
+  Sun,
+  Loader2
+} from 'lucide-react'
+import { useUI, type Screen } from './stores/useUI'
+import { useDownloads } from './stores/useDownloads'
+import { Home } from '@screens/Home'
+import { Downloads } from '@screens/Downloads'
+import { Setup } from '@screens/Setup'
 
-const NAV = [
-  { key: 'home', label: 'Accueil', icon: Home },
+const NAV: { key: Screen; label: string; icon: typeof HomeIcon }[] = [
+  { key: 'home', label: 'Accueil', icon: HomeIcon },
   { key: 'files', label: 'Mes fichiers', icon: FolderDown },
   { key: 'downloads', label: 'Téléchargements', icon: Download },
   { key: 'browser', label: 'Navigateur', icon: Globe },
-  { key: 'settings', label: 'Paramètres', icon: Settings }
+  { key: 'settings', label: 'Paramètres', icon: SettingsIcon }
 ]
 
 function App(): React.JSX.Element {
-  const [active, setActive] = useState('home')
-  const [dark, setDark] = useState(true)
+  const { screen, setScreen, dark, toggleTheme } = useUI()
+  const initDownloads = useDownloads((s) => s.init)
+  const activeCount = useDownloads((s) =>
+    s.items.filter((i) => i.status === 'downloading' || i.status === 'pending' || i.status === 'paused').length
+  )
+  const [ready, setReady] = useState<boolean | null>(null)
   const [version, setVersion] = useState('')
 
   useEffect(() => {
@@ -20,11 +41,27 @@ function App(): React.JSX.Element {
 
   useEffect(() => {
     window.downloady.app.getVersion().then(setVersion).catch(() => setVersion('?'))
+    window.downloady.binaries
+      .status()
+      .then((s) => setReady(s.every((b) => b.installed)))
+      .catch(() => setReady(false))
   }, [])
+
+  useEffect(() => {
+    if (ready) initDownloads()
+  }, [ready, initDownloads])
+
+  if (ready === null) {
+    return (
+      <div className="flex h-full items-center justify-center bg-background text-foreground">
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+    )
+  }
 
   return (
     <div className="flex h-full flex-col bg-background text-foreground">
-      {/* Barre de titre custom (frameless) */}
+      {/* Barre de titre custom */}
       <header className="drag-window flex h-9 items-center justify-between border-b border-border pl-3">
         <span className="text-xs font-medium text-muted-foreground">Downloady</span>
         <div className="no-drag flex h-full">
@@ -55,21 +92,26 @@ function App(): React.JSX.Element {
           {NAV.map(({ key, label, icon: Icon }) => (
             <button
               key={key}
-              onClick={() => setActive(key)}
+              onClick={() => setScreen(key)}
               title={label}
-              className={`flex w-16 flex-col items-center gap-1 rounded-md py-2 text-[0.65rem] transition-colors ${
-                active === key
+              className={`relative flex w-16 flex-col items-center gap-1 rounded-md py-2 text-[0.65rem] transition-colors ${
+                screen === key
                   ? 'bg-accent text-accent-foreground'
                   : 'text-muted-foreground hover:bg-muted'
               }`}
             >
               <Icon className="h-5 w-5" />
               {label}
+              {key === 'downloads' && activeCount > 0 && (
+                <span className="absolute right-2 top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[0.6rem] font-semibold text-white">
+                  {activeCount}
+                </span>
+              )}
             </button>
           ))}
           <div className="mt-auto flex flex-col items-center gap-2">
             <button
-              onClick={() => setDark((d) => !d)}
+              onClick={toggleTheme}
               className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
               title="Thème"
             >
@@ -81,21 +123,35 @@ function App(): React.JSX.Element {
 
         {/* Contenu */}
         <main className="flex-1 overflow-auto p-8">
-          <div className="mx-auto max-w-2xl">
-            <h1 className="text-2xl font-semibold">Downloady</h1>
-            <p className="mt-2 text-sm text-muted-foreground">
-              Écran actif : <span className="font-medium text-foreground">{active}</span>. Squelette
-              Phase 0 — le scaffold Electron + React + Tailwind fonctionne.
-            </p>
-            <div className="mt-6 rounded-lg border border-border bg-card p-6 text-card-foreground">
-              <p className="text-sm">
-                Prochaine étape (Phase 1) : coller une URL → analyse yt-dlp → sélection du format →
-                téléchargement.
-              </p>
-            </div>
-          </div>
+          {!ready ? (
+            <Setup onReady={() => setReady(true)} />
+          ) : screen === 'home' ? (
+            <Home />
+          ) : screen === 'downloads' ? (
+            <Downloads />
+          ) : (
+            <Placeholder screen={screen} />
+          )}
         </main>
       </div>
+    </div>
+  )
+}
+
+function Placeholder({ screen }: { screen: Screen }): React.JSX.Element {
+  const labels: Record<Screen, string> = {
+    home: 'Accueil',
+    files: 'Mes fichiers',
+    downloads: 'Téléchargements',
+    browser: 'Navigateur',
+    settings: 'Paramètres'
+  }
+  return (
+    <div className="mx-auto max-w-2xl">
+      <h1 className="text-2xl font-semibold">{labels[screen]}</h1>
+      <p className="mt-2 text-sm text-muted-foreground">
+        Écran prévu dans une phase ultérieure.
+      </p>
     </div>
   )
 }

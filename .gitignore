@@ -9,3 +9,5 @@ out
 resources/bin/
 boot-*.txt
 
+test/
+

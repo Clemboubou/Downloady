@@ -1,9 +1,17 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
+import type {
+  BinaryStatus,
+  DownloadItem,
+  DownloadRequest,
+  MediaInfo
+} from '../shared/ipc'
+
+type Unsubscribe = () => void
 
 /**
  * API exposée au renderer via contextBridge (zero-trust).
- * Le renderer n'a jamais accès direct à ipcRenderer.
+ * Le renderer n'accède jamais directement à ipcRenderer.
  */
 const api = {
   app: {
@@ -14,11 +22,50 @@ const api = {
     maximize: (): Promise<void> => ipcRenderer.invoke(IpcChannels.MAXIMIZE),
     close: (): Promise<void> => ipcRenderer.invoke(IpcChannels.CLOSE)
   },
-  /** Abonnement générique à un événement poussé main → renderer. Retourne un unsubscribe. */
-  on: (channel: (typeof IpcEvents)[keyof typeof IpcEvents], cb: (payload: unknown) => void) => {
-    const listener = (_: unknown, payload: unknown): void => cb(payload)
-    ipcRenderer.on(channel, listener)
-    return () => ipcRenderer.removeListener(channel, listener)
+  system: {
+    pickDirectory: (): Promise<string | null> => ipcRenderer.invoke(IpcChannels.PICK_DIRECTORY),
+    openPath: (path: string): Promise<string> => ipcRenderer.invoke(IpcChannels.OPEN_PATH, path),
+    showInFolder: (path: string): Promise<void> =>
+      ipcRenderer.invoke(IpcChannels.SHOW_IN_FOLDER, path),
+    openExternal: (url: string): Promise<void> =>
+      ipcRenderer.invoke(IpcChannels.OPEN_EXTERNAL, url)
+  },
+  binaries: {
+    status: (): Promise<BinaryStatus[]> => ipcRenderer.invoke(IpcChannels.BIN_STATUS),
+    ensure: (): Promise<BinaryStatus[]> => ipcRenderer.invoke(IpcChannels.BIN_ENSURE),
+    updateYtdlp: (): Promise<string | null> => ipcRenderer.invoke(IpcChannels.BIN_UPDATE_YTDLP)
+  },
+  extract: {
+    analyze: (url: string): Promise<MediaInfo> => ipcRenderer.invoke(IpcChannels.ANALYZE_URL, url)
+  },
+  downloads: {
+    start: (req: DownloadRequest): Promise<DownloadItem> =>
+      ipcRenderer.invoke(IpcChannels.DOWNLOAD_START, req),
+    pause: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOAD_PAUSE, id),
+    resume: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOAD_RESUME, id),
+    cancel: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOAD_CANCEL, id),
+    remove: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOAD_REMOVE, id),
+    retry: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOAD_RETRY, id),
+    list: (): Promise<DownloadItem[]> => ipcRenderer.invoke(IpcChannels.DOWNLOADS_LIST),
+    clearCompleted: (): Promise<void> =>
+      ipcRenderer.invoke(IpcChannels.DOWNLOADS_CLEAR_COMPLETED)
+  },
+  events: {
+    onDownloadProgress: (cb: (p: unknown) => void): Unsubscribe => {
+      const l = (_: unknown, p: unknown): void => cb(p)
+      ipcRenderer.on(IpcEvents.DOWNLOAD_PROGRESS, l)
+      return () => ipcRenderer.removeListener(IpcEvents.DOWNLOAD_PROGRESS, l)
+    },
+    onDownloadUpdated: (cb: (item: unknown) => void): Unsubscribe => {
+      const l = (_: unknown, p: unknown): void => cb(p)
+      ipcRenderer.on(IpcEvents.DOWNLOAD_UPDATED, l)
+      return () => ipcRenderer.removeListener(IpcEvents.DOWNLOAD_UPDATED, l)
+    },
+    onBinProgress: (cb: (p: unknown) => void): Unsubscribe => {
+      const l = (_: unknown, p: unknown): void => cb(p)
+      ipcRenderer.on(IpcEvents.BIN_PROGRESS, l)
+      return () => ipcRenderer.removeListener(IpcEvents.BIN_PROGRESS, l)
+    }
   }
 }
 
@@ -27,6 +74,6 @@ export type DownloadyApi = typeof api
 if (process.contextIsolated) {
   contextBridge.exposeInMainWorld('downloady', api)
 } else {
-  // @ts-ignore (fallback sans isolation — ne devrait pas arriver en prod)
+  // @ts-ignore fallback sans isolation
   window.downloady = api
 }

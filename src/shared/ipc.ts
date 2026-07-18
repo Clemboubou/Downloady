@@ -1,34 +1,41 @@
 /**
  * Contrat IPC partagé entre le process main et le renderer.
  * Source unique de vérité pour les noms de canaux et les types de payload.
- * (Phase 0 : squelette — enrichi au fil des phases.)
  */
 
 /** Canaux invoke (requête → réponse). */
 export const IpcChannels = {
-  // App / système
+  // App / fenêtre
   GET_APP_VERSION: 'app:get-version',
   MINIMIZE: 'window:minimize',
   MAXIMIZE: 'window:maximize',
   CLOSE: 'window:close',
+  PICK_DIRECTORY: 'dialog:pick-directory',
+  OPEN_PATH: 'shell:open-path',
+  SHOW_IN_FOLDER: 'shell:show-in-folder',
+  OPEN_EXTERNAL: 'shell:open-external',
 
   // Binaires (yt-dlp / ffmpeg)
   BIN_STATUS: 'bin:status',
   BIN_ENSURE: 'bin:ensure',
+  BIN_UPDATE_YTDLP: 'bin:update-ytdlp',
 
-  // Extraction / téléchargement (Phase 1)
+  // Extraction / téléchargement
   ANALYZE_URL: 'extract:analyze',
   DOWNLOAD_START: 'download:start',
   DOWNLOAD_PAUSE: 'download:pause',
   DOWNLOAD_RESUME: 'download:resume',
-  DOWNLOAD_CANCEL: 'download:cancel'
+  DOWNLOAD_CANCEL: 'download:cancel',
+  DOWNLOAD_REMOVE: 'download:remove',
+  DOWNLOAD_RETRY: 'download:retry',
+  DOWNLOADS_LIST: 'download:list',
+  DOWNLOADS_CLEAR_COMPLETED: 'download:clear-completed'
 } as const
 
 /** Événements poussés main → renderer. */
 export const IpcEvents = {
   DOWNLOAD_PROGRESS: 'download:progress',
-  DOWNLOAD_DONE: 'download:done',
-  DOWNLOAD_ERROR: 'download:error',
+  DOWNLOAD_UPDATED: 'download:updated',
   BIN_PROGRESS: 'bin:progress'
 } as const
 
@@ -40,10 +47,95 @@ export interface BinaryStatus {
   path: string | null
 }
 
-/** Progression d'un téléchargement (dérivée de yt-dlp --progress-template). */
+/** Un format téléchargeable exposé par yt-dlp. */
+export interface MediaFormat {
+  formatId: string
+  ext: string
+  note: string | null
+  vcodec: string | null
+  acodec: string | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  filesize: number | null
+  tbr: number | null
+  abr: number | null
+  protocol: string | null
+  resolution: string | null
+  /** kind dérivé pour l'UI. */
+  kind: 'video' | 'audio' | 'progressive'
+}
+
+export interface SubtitleTrack {
+  lang: string
+  name: string
+  auto: boolean
+}
+
+/** Métadonnées d'une URL analysée. */
+export interface MediaInfo {
+  id: string
+  title: string
+  uploader: string | null
+  duration: number | null
+  thumbnail: string | null
+  webpageUrl: string
+  extractor: string | null
+  isPlaylist: boolean
+  playlistCount: number | null
+  formats: MediaFormat[]
+  subtitles: SubtitleTrack[]
+  /** Entrées de playlist (mode flat). */
+  entries: { id: string; title: string; url: string; duration: number | null }[]
+}
+
+/** Requête de démarrage d'un téléchargement. */
+export interface DownloadRequest {
+  url: string
+  title: string
+  thumbnail: string | null
+  /** Expression -f de yt-dlp (ex. "137+140", "bestaudio"). */
+  formatSelector: string
+  ext: string
+  /** Type d'action (merge vidéo+audio, audio seul, etc.). */
+  actionType: 'video' | 'audio' | 'progressive'
+  subtitleLang: string | null
+}
+
+export type DownloadStatus =
+  | 'pending'
+  | 'downloading'
+  | 'paused'
+  | 'processing'
+  | 'completed'
+  | 'error'
+
+/** Ligne de téléchargement telle que persistée / affichée. */
+export interface DownloadItem {
+  id: string
+  url: string
+  title: string
+  thumbnail: string | null
+  ext: string
+  formatSelector: string
+  actionType: string
+  subtitleLang: string | null
+  status: DownloadStatus
+  progress: number
+  downloadedBytes: number
+  totalBytes: number | null
+  speed: number | null
+  eta: number | null
+  filePath: string | null
+  errorMessage: string | null
+  createdAt: number
+}
+
+/** Progression poussée pendant un téléchargement. */
 export interface DownloadProgress {
   id: string
-  status: 'downloading' | 'processing' | 'finished' | 'error'
+  status: DownloadStatus
+  progress: number
   downloadedBytes: number
   totalBytes: number | null
   speed: number | null

@@ -353,9 +353,13 @@ export class YtDlp {
       }
     }
 
+    // Sur Windows, yt-dlp écrit stdout dans le codepage ANSI (cp1252), pas UTF-8.
+    // Décoder en UTF-8 corromprait les accents du chemin final (é, à…) → fichier
+    // introuvable. latin1 est mono-octet (pas de coupure de caractère entre chunks).
+    const streamEncoding: BufferEncoding = process.platform === 'win32' ? 'latin1' : 'utf8'
     let outBuf = ''
     child.stdout.on('data', (d: Buffer) => {
-      outBuf += d.toString()
+      outBuf += d.toString(streamEncoding)
       let i: number
       while ((i = outBuf.indexOf('\n')) >= 0) {
         handleLine(outBuf.slice(0, i).trim())

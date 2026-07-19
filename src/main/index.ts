@@ -62,6 +62,7 @@ function createWindow(): void {
     show: false,
     frame: false,
     backgroundColor: '#1a1a2e',
+    icon: join(__dirname, '../../build/icon.png'),
     titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
     autoHideMenuBar: true,
     webPreferences: {

@@ -308,6 +308,8 @@ export class YtDlp {
     const args = [
       '--newline',
       '--no-warnings',
+      // --print implique --quiet (qui masque la progression) : --progress la réactive.
+      '--progress',
       '--progress-template',
       PROGRESS_TEMPLATE,
       '--print',
@@ -366,6 +368,11 @@ export class YtDlp {
 
     child.on('error', (err) => handlers.onError?.(err.message))
     child.on('close', (code, signal) => {
+      // Traite une éventuelle dernière ligne stdout non terminée par \n
+      // (sinon le chemin final DLFILE peut être perdu → filePath vide).
+      const rest = outBuf.trim()
+      if (rest) handleLine(rest)
+      outBuf = ''
       if (signal) return
       if (code === 0) handlers.onDone?.()
       else handlers.onError?.(stderrTail.trim() || `yt-dlp a quitté avec le code ${code}`)

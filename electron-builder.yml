@@ -8,16 +8,25 @@ files:
   - '!electron.vite.config.{js,ts,mjs,cjs}'
   - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml,package-lock.json}'
+  - '!test/*'
 asarUnpack:
   - resources/**
 win:
+  icon: build/icon.png
   target:
     - nsis
-  artifactName: ${name}-${version}-setup.${ext}
+    - portable
 nsis:
+  artifactName: ${name}-${version}-setup.${ext}
   oneClick: false
+  perMachine: false
   allowToChangeInstallationDirectory: true
-# Deep-link xbuddy:// (Phase 6)
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Downloady
+portable:
+  artifactName: ${name}-${version}-portable.${ext}
+# Deep-link downloady://
 protocols:
   - name: Downloady
     schemes:

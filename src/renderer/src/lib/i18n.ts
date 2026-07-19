@@ -2,33 +2,14 @@ import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 
 /**
- * Infrastructure i18n. Français natif + anglais. Les autres langues du menu
- * retombent sur l'anglais tant que leur catalogue n'est pas fourni — ils se
- * génèrent mécaniquement (extraction i18next) comme dans l'app d'origine.
+ * Infrastructure i18n. Français (natif) et anglais uniquement.
  */
 export const LANGUAGES: { code: string; label: string }[] = [
   { code: 'fr', label: 'Français' },
-  { code: 'en', label: 'English' },
-  { code: 'es', label: 'Español' },
-  { code: 'de', label: 'Deutsch' },
-  { code: 'it', label: 'Italiano' },
-  { code: 'pt', label: 'Português' },
-  { code: 'nl', label: 'Nederlands' },
-  { code: 'ru', label: 'Русский' },
-  { code: 'ja', label: '日本語' },
-  { code: 'ko', label: '한국어' },
-  { code: 'zh', label: '中文' },
-  { code: 'ar', label: 'العربية' },
-  { code: 'hi', label: 'हिन्दी' },
-  { code: 'id', label: 'Indonesia' },
-  { code: 'tr', label: 'Türkçe' },
-  { code: 'vi', label: 'Tiếng Việt' },
-  { code: 'th', label: 'ไทย' },
-  { code: 'fa', label: 'فارسی' },
-  { code: 'ur', label: 'اردو' }
+  { code: 'en', label: 'English' }
 ]
 
-export const RTL_LANGS = new Set(['ar', 'fa', 'ur'])
+export const RTL_LANGS = new Set<string>()
 
 const resources = {
   fr: {

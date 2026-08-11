@@ -11,6 +11,11 @@ import type { BinaryStatus } from '../../shared/ipc'
 
 const execFileAsync = promisify(execFile)
 
+/** Message lisible d'une exception, pour le journal. */
+function message(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 type Platform = 'win' | 'mac' | 'linux'
 
 function currentPlatform(): Platform {
@@ -138,7 +143,10 @@ export class BinaryManager {
     try {
       const { stdout } = await execFileAsync(this.ytdlpPath, ['--version'])
       return stdout.trim()
-    } catch {
+    } catch (e) {
+      // Un yt-dlp présent mais qui ne répond pas (antivirus, exe tronqué)
+      // s'affichait comme « version inconnue » sans autre explication.
+      this.logger?.warn('binaires', `yt-dlp --version a échoué : ${message(e)}`)
       return null
     }
   }
@@ -150,7 +158,8 @@ export class BinaryManager {
       const first = stdout.split('\n')[0] ?? ''
       const m = first.match(/ffmpeg version (\S+)/)
       return m ? m[1] : first.trim()
-    } catch {
+    } catch (e) {
+      this.logger?.warn('binaires', `ffmpeg -version a échoué : ${message(e)}`)
       return null
     }
   }
@@ -185,8 +194,11 @@ export class BinaryManager {
       await rm(tmpDir, { recursive: true, force: true })
       await rm(zipPath, { force: true })
       onProgress?.({ binary: 'deno', phase: 'done' })
-    } catch {
-      /* non fatal : yt-dlp fonctionnera sans, avec un throttling possible sur certains formats */
+    } catch (e) {
+      // Non fatal : yt-dlp fonctionnera sans, avec un throttling possible sur
+      // certains formats. Mais c'est LA cause des échecs « nsig » : sans trace,
+      // le diagnostic partait sur une fausse piste.
+      this.logger?.warn('binaires', `installation de Deno échouée : ${message(e)}`)
     }
   }
 
@@ -196,12 +208,13 @@ export class BinaryManager {
     channel: 'stable' | 'nightly' = 'stable'
   ): Promise<string | null> {
     if (this.hasYtdlp()) {
+      const args = channel === 'nightly' ? ['--update-to', 'nightly@latest'] : ['-U']
       try {
-        const args = channel === 'nightly' ? ['--update-to', 'nightly@latest'] : ['-U']
         await execFileAsync(this.ytdlpPath, args, { timeout: 120_000 })
         return this.ytdlpVersion()
-      } catch {
+      } catch (e) {
         // fallback : re-télécharger la dernière release stable
+        this.logger?.warn('binaires', `yt-dlp ${args.join(' ')} a échoué (${message(e)}) — re-téléchargement`)
       }
     }
     await this.installYtdlp(onProgress)

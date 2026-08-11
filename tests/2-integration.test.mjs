@@ -12,16 +12,23 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { writeFileSync, rmSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { YTDLP, FFMPEG, FFPROBE, BIN_DIR, TMP_DIR, probe, log, binariesInstalled } from './helpers.mjs'
+import { YTDLP, FFMPEG, FFPROBE, BIN_DIR, TMP_DIR, build, probe, log, binariesInstalled } from './helpers.mjs'
 
 /** Vidéo de test courte, libre de droits (Blender Foundation), stable depuis 2008. */
 const URL_TEST = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
 
-/** Les sélecteurs exacts codés dans l'application (Home.tsx:24, 43, 53). */
+/**
+ * Les sélecteurs viennent de la VRAIE source (src/shared/formats.ts), jamais
+ * d'une copie : un test qui duplique le code testé ne détecte plus rien le jour
+ * où le code change.
+ */
+build('src/shared/formats.ts', 'formats.mjs')
+const { buildVideoSelector, buildAudioSelector } = await import('./.build/formats.mjs')
+
 const SELECTEURS = {
-  'Meilleure qualité': 'bestvideo+bestaudio/best',
-  '1080p': 'bestvideo[height<=1080]+bestaudio/best[height<=1080]',
-  'Audio seul': 'bestaudio/best'
+  'Meilleure qualité': buildVideoSelector('compatible'),
+  '1080p': buildVideoSelector('compatible', 1080),
+  'Audio seul': buildAudioSelector('compatible')
 }
 
 const dispo = binariesInstalled()
@@ -169,19 +176,25 @@ describe('Chaîne de conversion ffmpeg', { skip: !dispo && 'binaires non install
     assert.equal(p.audio, 'mp3')
   })
 
-  test('#R4 — la découpe rapide (-c copy) laisse le fichier illisible', () => {
-    const out = join(dir, 'decoupe.webm')
-    execFileSync(FFMPEG, [
-      '-y', '-ss', '0', '-i', sourceOpus, '-t', '1', '-c', 'copy',
-      '-avoid_negative_ts', 'make_zero', out
-    ], { stdio: 'pipe' })
+  test('#R7 — la découpe rend le fichier exploitable au lieu de recopier l\'Opus', async () => {
+    // On passe par la vraie classe FFmpeg de l'app, pas par une commande écrite ici :
+    // c'est son choix de conteneur cible qui est en cause, pas ffmpeg.
+    build('src/main/services/FFmpeg.ts', 'FFmpeg.real.mjs')
+    const { FFmpeg } = await import('./.build/FFmpeg.real.mjs')
+    const ff = new FFmpeg({ ffmpegPath: FFMPEG, ffprobePath: FFPROBE })
+
+    const out = join(dir, 'decoupe.mp3')
+    await new Promise((resolve, reject) => {
+      ff.trim(
+        'test-trim', sourceOpus, out,
+        { start: 0, end: 1, fadeIn: 0, fadeOut: 0, target: 'mp3', hasVideo: false },
+        { onDone: resolve, onError: (m) => reject(new Error(m)) }
+      )
+    })
     const p = probe(out)
-    log('integration.log', `après trim -c copy : ${p.container} / audio=${p.audio}`)
-    assert.notEqual(
-      p.audio,
-      'opus',
-      'la découpe hérite de l\'extension source et copie les flux : toujours de l\'Opus en sortie'
-    )
+    log('integration.log', `après découpe : ${p.container} / audio=${p.audio}`)
+    assert.notEqual(p.audio, 'opus', 'la découpe produit encore de l\'Opus')
+    assert.equal(p.audio, 'mp3')
   })
 
   test('#J5 — le fondu sans -b:a dégrade le débit à 64 kb/s', () => {

@@ -40,6 +40,39 @@ const textInput =
   'no-drag w-64 rounded-md border border-border bg-background px-2 py-1 text-sm outline-none'
 const selectInput = 'no-drag rounded-md border border-border bg-background px-2 py-1 text-sm outline-none'
 
+/**
+ * Champ texte tamponné localement, validé à la sortie du champ.
+ *
+ * POURQUOI : les réglages sont maintenant contrôlés dans le process main (V2).
+ * Un champ piloté directement par `data` renvoyait CHAQUE frappe : « socks5:/ »
+ * ou un modèle de nom amputé de « %(ext)s » étaient refusés en cours de saisie,
+ * et la valeur repartait en arrière — impossible de taper quoi que ce soit. On
+ * saisit librement, on n'enregistre qu'au blur (ou à Entrée), et l'affichage
+ * revient à la valeur retenue par le main si elle a été refusée.
+ */
+function TextSetting({
+  value,
+  placeholder,
+  onCommit
+}: {
+  value: string
+  placeholder?: string
+  onCommit: (v: string) => Promise<string>
+}): React.JSX.Element {
+  const [local, setLocal] = useState(value)
+  useEffect(() => setLocal(value), [value])
+  return (
+    <input
+      className={textInput}
+      placeholder={placeholder}
+      value={local}
+      onChange={(e) => setLocal(e.target.value)}
+      onBlur={() => onCommit(local).then(setLocal, () => setLocal(value))}
+      onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+    />
+  )
+}
+
 export function Settings(): React.JSX.Element {
   const { data, load, update } = useSettings()
   const [bins, setBins] = useState<BinaryStatus[]>([])
@@ -73,6 +106,12 @@ export function Settings(): React.JSX.Element {
 
   const set = <K extends keyof SettingsData>(key: K, value: SettingsData[K]): void => {
     update({ [key]: value } as Partial<SettingsData>)
+  }
+
+  /** Variante pour les champs texte : rend la valeur finalement retenue par le main. */
+  const commit = async (key: 'filenameTemplate' | 'proxy', value: string): Promise<string> => {
+    const applied = await update({ [key]: value } as Partial<SettingsData>)
+    return applied[key]
   }
 
   const pickDir = async (): Promise<void> => {
@@ -142,11 +181,10 @@ export function Settings(): React.JSX.Element {
             <FolderOpen className="h-4 w-4" /> Choisir
           </Button>
         </Row>
-        <Row label="Modèle de nom de fichier">
-          <input
-            className={textInput}
+        <Row label="Modèle de nom de fichier" hint="Doit contenir %(ext)s (extension du fichier)">
+          <TextSetting
             value={data.filenameTemplate}
-            onChange={(e) => set('filenameTemplate', e.target.value)}
+            onCommit={(v) => commit('filenameTemplate', v)}
           />
         </Row>
       </Card>
@@ -226,11 +264,10 @@ export function Settings(): React.JSX.Element {
 
       <Card title="Réseau">
         <Row label="Proxy" hint="http://, https:// ou socks5:// — vide = aucun">
-          <input
-            className={textInput}
-            placeholder="socks5://127.0.0.1:1080"
+          <TextSetting
             value={data.proxy}
-            onChange={(e) => set('proxy', e.target.value)}
+            placeholder="socks5://127.0.0.1:1080"
+            onCommit={(v) => commit('proxy', v)}
           />
         </Row>
         <Row label="Cookies depuis le navigateur" hint="Pour les contenus derrière connexion">

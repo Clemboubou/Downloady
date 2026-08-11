@@ -43,6 +43,11 @@ let cookieBridge: CookieBridge
 let ffmpeg: FFmpeg
 let mediaEditor: MediaEditor
 
+/** Message lisible d'une exception, pour le journal. */
+function msg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e)
+}
+
 function send(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload)
@@ -76,13 +81,24 @@ function createWindow(): void {
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
+      // V3 : le preload n'utilise que contextBridge + ipcRenderer, aucune API
+      // Node. Le bac à sable coûte donc zéro fonctionnalité et retire au
+      // renderer tout accès direct au système en cas de compromission.
+      sandbox: true,
       contextIsolation: true,
       webSecurity: true
     }
   })
 
   mainWindow.on('ready-to-show', () => mainWindow?.show())
+
+  // V5 : la vue du navigateur intégré vit dans cette fenêtre. Sans libération
+  // explicite, ses webContents et ses hooks webRequest survivaient à la
+  // fermeture (fuite mémoire, et rappels sur une fenêtre détruite).
+  mainWindow.on('closed', () => {
+    browser?.destroy()
+    mainWindow = null
+  })
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url)
@@ -94,6 +110,19 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
+}
+
+/**
+ * V2 : seuls les fichiers listés dans la base des téléchargements peuvent être
+ * ouverts. `shell.openPath` lance le programme associé : accepter une chaîne
+ * libre du renderer revenait à lui offrir l'exécution d'un binaire arbitraire.
+ * L'UI n'ouvre de toute façon jamais autre chose qu'un `item.filePath`.
+ */
+function cheminOuvrable(path: unknown): string | null {
+  if (typeof path !== 'string' || !path.trim()) return null
+  if (db.knowsFilePath(path)) return path
+  logger.warn('ipc', `ouverture refusée (chemin absent de la base) : ${path}`)
+  return null
 }
 
 function registerHandlers(): void {
@@ -109,8 +138,15 @@ function registerHandlers(): void {
     const res = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
     return res.canceled ? null : res.filePaths[0]
   })
-  ipcMain.handle(IpcChannels.OPEN_PATH, (_e, path: string) => shell.openPath(path))
-  ipcMain.handle(IpcChannels.SHOW_IN_FOLDER, (_e, path: string) => shell.showItemInFolder(path))
+  ipcMain.handle(IpcChannels.OPEN_PATH, async (_e, path: unknown) => {
+    const p = cheminOuvrable(path)
+    if (!p) return 'Chemin non autorisé : ce fichier ne provient pas de Downloady.'
+    return shell.openPath(p)
+  })
+  ipcMain.handle(IpcChannels.SHOW_IN_FOLDER, (_e, path: unknown) => {
+    const p = cheminOuvrable(path)
+    if (p) shell.showItemInFolder(p)
+  })
   ipcMain.handle(IpcChannels.OPEN_EXTERNAL, (_e, url: string) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url)
   })
@@ -133,7 +169,11 @@ function registerHandlers(): void {
 
   // ── Réglages ──
   ipcMain.handle(IpcChannels.SETTINGS_GET, () => settings.getAll())
-  ipcMain.handle(IpcChannels.SETTINGS_SET, (_e, patch: Partial<SettingsData>) => settings.set(patch))
+  // Le patch est validé clé par clé dans Settings.set (V2) : il vient du
+  // renderer, donc jamais de confiance sur son contenu ni sur ses types.
+  ipcMain.handle(IpcChannels.SETTINGS_SET, (_e, patch: unknown) =>
+    settings.set(patch as Partial<SettingsData>)
+  )
 
   // ── Extraction ──
   ipcMain.handle(IpcChannels.ANALYZE_URL, (_e, url: string) => ytdlp.analyze(url))
@@ -238,7 +278,7 @@ app.whenReady().then(() => {
   // Init des services.
   logger = new Logger(join(app.getPath('userData'), 'logs'))
   logger.info('app', `démarrage de Downloady v${app.getVersion()}`)
-  settings = new Settings()
+  settings = new Settings(logger)
   binaries = new BinaryManager(logger)
   db = new DownloadsDB(logger)
   db.reconcile()
@@ -262,11 +302,15 @@ app.whenReady().then(() => {
     logger
   )
   cookieBridge = new CookieBridge(BROWSER_PARTITION)
-  browser = new BrowserService(BROWSER_PARTITION, {
-    onNav: (state) => send(IpcEvents.BROWSER_NAV, state),
-    onMedia: (media) => send(IpcEvents.BROWSER_MEDIA, media)
-  })
-  updater = new Updater((s) => send(IpcEvents.UPDATE_STATE, s))
+  browser = new BrowserService(
+    BROWSER_PARTITION,
+    {
+      onNav: (state) => send(IpcEvents.BROWSER_NAV, state),
+      onMedia: (media) => send(IpcEvents.BROWSER_MEDIA, media)
+    },
+    logger
+  )
+  updater = new Updater((s) => send(IpcEvents.UPDATE_STATE, s), logger)
 
   registerHandlers()
   createWindow()
@@ -279,9 +323,13 @@ app.whenReady().then(() => {
 
   // Tâches de fond, non bloquantes.
   if (binaries.hasYtdlp()) {
-    binaries.ensureDeno((p) => send(IpcEvents.BIN_PROGRESS, p)).catch(() => {})
+    binaries
+      .ensureDeno((p) => send(IpcEvents.BIN_PROGRESS, p))
+      .catch((e) => logger.warn('binaires', `installation de Deno ignorée : ${msg(e)}`))
     if (settings.get('autoUpdateYtdlp')) {
-      binaries.updateYtdlp(undefined, settings.get('ytdlpChannel')).catch(() => {})
+      binaries
+        .updateYtdlp(undefined, settings.get('ytdlpChannel'))
+        .catch((e) => logger.warn('binaires', `mise à jour yt-dlp ignorée : ${msg(e)}`))
     }
   }
 
@@ -293,12 +341,15 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   queue?.killAll()
   ffmpeg?.killAll()
+  browser?.destroy()
   db?.close()
   // Purge les cookies de session temporaires (confidentialité).
   try {
     rmSync(join(app.getPath('userData'), 'tmp'), { recursive: true, force: true })
-  } catch {
-    /* ignore */
+  } catch (e) {
+    // Non bloquant, mais des cookies de session laissés sur le disque méritent
+    // une trace : c'est un sujet de confidentialité.
+    logger?.warn('app', `purge des cookies temporaires impossible : ${msg(e)}`)
   }
 })
 

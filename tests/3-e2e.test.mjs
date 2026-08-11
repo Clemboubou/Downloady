@@ -33,15 +33,27 @@ const binReel = {
   ffmpegPath: FFMPEG,
   ytdlpPath: join(BIN_DIR, 'yt-dlp.exe')
 }
+/** Réglages par défaut de l'app : profil « compatible montage », audio en MP3. */
 const settingsReels = {
-  get: (k) => (k === 'youtubeClientFallback' ? true : k === 'concurrentFragments' ? 4 : undefined)
+  get: (k) =>
+    ({
+      youtubeClientFallback: true,
+      concurrentFragments: 4,
+      mediaProfile: 'compatible',
+      audioFormat: 'mp3',
+      videoContainer: 'mp4'
+    })[k]
 }
+
+let formats
 
 before(async () => {
   rmSync(DIR, { recursive: true, force: true })
   mkdirSync(DIR, { recursive: true })
   build('src/main/services/YtDlp.ts', 'YtDlp.real.mjs')
+  build('src/shared/formats.ts', 'formats.mjs')
   ;({ YtDlp } = await import('./.build/YtDlp.real.mjs'))
+  formats = await import('./.build/formats.mjs')
   ytdlp = new YtDlp(binReel, settingsReels)
   log('e2e.log', '=== Démarrage des tests E2E (réseau réel) ===')
 })
@@ -82,12 +94,13 @@ describe('Parcours « Audio seul »', { skip: !dispo && 'binaires non installés
   })
 
   test('étape 2 — le téléchargement se termine et renvoie un chemin', async () => {
-    // Exactement ce que l'app envoie pour « Audio seul » (Home.tsx:53 + DownloadQueue.ts:156).
+    // Exactement ce que l'app envoie pour « Audio seul », sélecteur lu dans la vraie source.
     resultat = await telecharger({
       url: URL_TEST,
-      formatSelector: 'bestaudio/best',
+      formatSelector: formats.buildAudioSelector('compatible'),
       outputTemplate: join(DIR, '%(title).100B [%(id)s].%(ext)s'),
-      mergeFormat: undefined
+      mergeFormat: formats.mergeFormatFor('audio', 'compatible'),
+      audioOnly: true
     })
     log('e2e.log', `chemin retourné : ${resultat.filePath}`)
     assert.ok(resultat.filePath, 'aucun chemin final renvoyé par yt-dlp')
@@ -95,14 +108,12 @@ describe('Parcours « Audio seul »', { skip: !dispo && 'binaires non installés
     assert.ok(statSync(resultat.filePath).size > 0, 'fichier vide')
   })
 
-  test('#R5 — l\'extension du fichier correspond à celle annoncée dans l\'UI (m4a)', () => {
+  test('#R5 — l\'extension du fichier correspond à celle annoncée par l\'UI', () => {
+    // L'UI dérive son badge de expectedExt() : le test lit la même source.
+    const attendue = '.' + formats.expectedExt('audio', 'compatible', 'mp3')
     const reelle = extname(resultat.filePath)
-    log('e2e.log', `extension annoncée par l'UI : .m4a — extension réelle : ${reelle}`)
-    assert.equal(
-      reelle,
-      '.m4a',
-      `l'UI affiche le badge « M4A » (Home.tsx:54) mais le fichier est un ${reelle}`
-    )
+    log('e2e.log', `extension annoncée : ${attendue} — extension réelle : ${reelle}`)
+    assert.equal(reelle, attendue, `l'UI annonce ${attendue} mais le fichier est un ${reelle}`)
   })
 
   test('#R1 — le fichier audio est importable dans Audacity', () => {
@@ -132,10 +143,10 @@ describe('Parcours « Vidéo »', { skip: !dispo && 'binaires non installés', t
   test('étape 1 — téléchargement en qualité limitée (144p pour aller vite)', async () => {
     resultat = await telecharger({
       url: URL_TEST,
-      // Même forme que Home.tsx:43, bornée en 144p pour un test rapide.
-      formatSelector: 'bestvideo[height<=144]+bestaudio/best[height<=144]',
+      // Sélecteur produit par l'app, borné en 144p pour un test rapide.
+      formatSelector: formats.buildVideoSelector('compatible', 144),
       outputTemplate: join(DIR, 'video_%(id)s.%(ext)s'),
-      mergeFormat: 'mp4' // l'app passe bien mp4 pour la vidéo
+      mergeFormat: formats.mergeFormatFor('video', 'compatible', 'mp4')
     })
     assert.ok(resultat.filePath && existsSync(resultat.filePath))
     log('e2e.log', `vidéo produite : ${resultat.filePath}`)

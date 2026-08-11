@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite'
 import { app } from 'electron'
 import { existsSync } from 'fs'
-import { extname, join } from 'path'
+import { extname, join, resolve } from 'path'
 import type { Logger } from './Logger'
 import type { DownloadItem, DownloadStatus } from '../../shared/ipc'
 
@@ -54,6 +54,16 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
     }
   }
 ]
+
+/**
+ * Forme canonique d'un chemin pour la comparaison : Windows est insensible à la
+ * casse et accepte les deux séparateurs, une comparaison brute laisserait donc
+ * passer « c:/x/../x/f.mp4 » comme un chemin « différent » du chemin stocké.
+ */
+function cheminCanonique(p: string): string {
+  const abs = resolve(p)
+  return process.platform === 'win32' ? abs.toLowerCase() : abs
+}
 
 /**
  * Persistance de la file de téléchargements (node:sqlite, sync API).
@@ -223,6 +233,23 @@ export class DownloadsDB {
     return rows.map((r) => this.rowToItem(r))
   }
 
+  /**
+   * Le chemin correspond-il à un fichier réellement produit par l'application ?
+   *
+   * POURQUOI (V2) : shell.openPath lance le programme associé au fichier. Un
+   * renderer compromis pouvait donc faire exécuter n'importe quel binaire du
+   * disque. La base des téléchargements est la seule liste blanche légitime :
+   * l'UI n'ouvre jamais que des `item.filePath`.
+   */
+  knowsFilePath(path: string): boolean {
+    if (!path) return false
+    const cible = cheminCanonique(path)
+    const rows = this.db
+      .prepare(`SELECT filePath FROM downloads WHERE filePath IS NOT NULL AND filePath <> ''`)
+      .all() as Array<{ filePath: string }>
+    return rows.some((r) => cheminCanonique(String(r.filePath)) === cible)
+  }
+
   remove(id: string): void {
     this.db.prepare(`DELETE FROM downloads WHERE id=?`).run(id)
   }
@@ -235,8 +262,10 @@ export class DownloadsDB {
     try {
       this.db.exec('PRAGMA wal_checkpoint(FULL)')
       this.db.close()
-    } catch {
-      /* déjà fermée */
+    } catch (e) {
+      // Non bloquant (l'app se ferme), mais un checkpoint refusé explique une
+      // base restée en WAL : sans trace, le diagnostic était impossible.
+      this.logger?.warn('db', `fermeture incomplète : ${e instanceof Error ? e.message : String(e)}`)
     }
   }
 }

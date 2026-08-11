@@ -17,7 +17,17 @@ import type { BrowserNavState, DetectedMedia } from '../../../shared/ipc'
 export function Browser(): React.JSX.Element {
   const viewRef = useRef<HTMLDivElement>(null)
   const [address, setAddress] = useState('')
-  const [editing, setEditing] = useState(false)
+  /**
+   * V7 : l'effet ci-dessous est monté une seule fois ([]), son callback figeait
+   * donc `editing` à sa valeur initiale (false) — la barre d'adresse était
+   * réécrite à chaque événement de navigation, en plein milieu de la saisie.
+   * Une ref est lue à l'instant de l'événement, pas capturée au montage ; et
+   * comme cet indicateur ne change rien à l'affichage, il n'a pas à être un état.
+   */
+  const editingRef = useRef(false)
+  const setEditing = (v: boolean): void => {
+    editingRef.current = v
+  }
   const [nav, setNav] = useState<BrowserNavState | null>(null)
   const [media, setMedia] = useState<DetectedMedia[]>([])
   const setScreen = useUI((s) => s.setScreen)
@@ -40,7 +50,7 @@ export function Browser(): React.JSX.Element {
     const unNav = window.downloady.events.onBrowserNav((s) => {
       const state = s as BrowserNavState
       setNav(state)
-      if (!editing) setAddress(state.url)
+      if (!editingRef.current) setAddress(state.url)
     })
     const unMedia = window.downloady.events.onBrowserMedia((m) => {
       const item = m as DetectedMedia

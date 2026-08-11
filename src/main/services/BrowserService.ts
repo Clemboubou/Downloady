@@ -1,4 +1,5 @@
 import { WebContentsView, BrowserWindow, session as electronSession } from 'electron'
+import type { Logger } from './Logger'
 import type { BrowserNavState, DetectedMedia, Rect } from '../../shared/ipc'
 
 interface BrowserCallbacks {
@@ -11,6 +12,16 @@ const MEDIA_EXT = /\.(m3u8|mpd|mp4|webm|m4a|mp3|ogg|flac|wav|mov|mkv)(\?|$)/i
 const MANIFEST_CT = /(mpegurl|dash\+xml)/i
 /** Média complet vs fragment DASH/HLS : en dessous de ce seuil, c'est un segment. */
 const MIN_MEDIA_BYTES = 2 * 1024 * 1024
+/**
+ * Nombre d'URL mémorisées pour la déduplication.
+ *
+ * POURQUOI (V5) : `seen` n'était vidé que sur `did-navigate`. Sur une
+ * application monopage comme YouTube, toute la session tient dans une seule
+ * navigation « réelle » : l'ensemble grossissait sans limite (des milliers de
+ * segments HLS par heure). On le borne en oubliant les plus anciennes URL —
+ * un média re-signalé après 500 requêtes est un moindre mal face à la fuite.
+ */
+const MAX_SEEN = 500
 
 /**
  * Navigateur Chromium intégré (WebContentsView) sur une session persistante
@@ -21,14 +32,19 @@ export class BrowserService {
   private win: BrowserWindow | null = null
   private seen = new Set<string>()
   private webRequestBound = false
+  private securityBound = false
 
   constructor(
     private readonly partition: string,
-    private readonly cb: BrowserCallbacks
+    private readonly cb: BrowserCallbacks,
+    private readonly logger?: Logger
   ) {}
 
   private ensureView(win: BrowserWindow): WebContentsView {
     if (this.view && this.win === win) return this.view
+    // V5 : l'ancienne vue restait vivante (webContents + son onglet en lecture)
+    // quand la fenêtre changeait. On la libère avant d'en créer une autre.
+    if (this.view) this.releaseView()
     this.win = win
     const view = new WebContentsView({
       webPreferences: { partition: this.partition, contextIsolation: true, sandbox: true }
@@ -48,8 +64,42 @@ export class BrowserService {
     wc.on('did-navigate-in-page', emit)
     wc.on('page-title-updated', emit)
 
+    // V4 : sans handler, un target=_blank ouvrirait une vraie BrowserWindow
+    // Electron, hors du châssis frameless et sans aucune de ces protections.
+    // On garde la navigation à l'intérieur de la vue intégrée.
+    wc.setWindowOpenHandler(({ url }) => {
+      // La navigation est différée : charger une URL depuis l'intérieur du
+      // handler (appelé en plein traitement de window.open) n'est pas supporté.
+      if (/^https?:\/\//i.test(url)) {
+        setImmediate(() => {
+          if (!wc.isDestroyed()) wc.loadURL(url)
+        })
+      }
+      return { action: 'deny' }
+    })
+
+    this.bindSecurity()
     this.bindMediaCapture()
     return view
+  }
+
+  /**
+   * V4 : Electron accorde par défaut micro, caméra, géolocalisation et
+   * notifications aux pages chargées. Sur une session `persist:` partagée avec
+   * le CookieBridge, un site pouvait donc obtenir un accès durable au matériel
+   * sans que l'utilisateur voie la moindre invite. Downloady ne sert qu'à
+   * regarder une page pour en capter les flux : on refuse tout.
+   */
+  private bindSecurity(): void {
+    if (this.securityBound) return
+    this.securityBound = true
+    const ses = electronSession.fromPartition(this.partition)
+    ses.setPermissionRequestHandler((_wc, permission, callback) => {
+      this.logger?.info('navigateur', `permission refusée : ${permission}`)
+      callback(false)
+    })
+    // Même refus pour les vérifications synchrones (navigator.permissions).
+    ses.setPermissionCheckHandler(() => false)
   }
 
   private bindMediaCapture(): void {
@@ -93,6 +143,12 @@ export class BrowserService {
 
   private report(url: string, type: string): void {
     if (this.seen.has(url)) return
+    // Éviction FIFO : un Set conserve l'ordre d'insertion, la première clé est
+    // donc la plus ancienne (V5 — l'ensemble n'a plus de croissance illimitée).
+    if (this.seen.size >= MAX_SEEN) {
+      const plusAncienne = this.seen.values().next().value
+      if (plusAncienne !== undefined) this.seen.delete(plusAncienne)
+    }
     this.seen.add(url)
     const wc = this.view?.webContents
     this.cb.onMedia({
@@ -157,5 +213,60 @@ export class BrowserService {
   }
   clearMedia(): void {
     this.seen.clear()
+  }
+
+  /** Détache et ferme la vue courante (webContents compris). */
+  private releaseView(): void {
+    const view = this.view
+    this.view = null
+    if (!view) return
+    try {
+      if (this.win && !this.win.isDestroyed()) this.win.contentView.removeChildView(view)
+      const wc = view.webContents
+      // On ne retire que NOS écouteurs : `removeAllListeners()` toucherait aussi
+      // ceux qu'Electron pose lui-même sur les webContents.
+      for (const evt of [
+        'did-start-loading',
+        'did-stop-loading',
+        'did-navigate',
+        'did-navigate-in-page',
+        'page-title-updated'
+      ] as const) {
+        wc.removeAllListeners(evt)
+      }
+      if (!wc.isDestroyed()) wc.close()
+    } catch (e) {
+      this.logger?.warn(
+        'navigateur',
+        `libération de la vue incomplète : ${e instanceof Error ? e.message : String(e)}`
+      )
+    }
+  }
+
+  /**
+   * Libère tout : vue, hooks webRequest et cache de déduplication.
+   *
+   * POURQUOI (V5) : les rappels webRequest sont posés sur la SESSION, pas sur
+   * la vue. Ils survivaient donc à la fermeture de la fenêtre et rappelaient
+   * `this.cb` — qui poste sur des webContents détruits. Appelé à la fermeture
+   * de la fenêtre principale et avant de quitter.
+   */
+  destroy(): void {
+    this.releaseView()
+    if (this.webRequestBound) {
+      this.webRequestBound = false
+      try {
+        const ses = electronSession.fromPartition(this.partition)
+        ses.webRequest.onBeforeRequest(null)
+        ses.webRequest.onHeadersReceived(null)
+      } catch (e) {
+        this.logger?.warn(
+          'navigateur',
+          `retrait des hooks webRequest impossible : ${e instanceof Error ? e.message : String(e)}`
+        )
+      }
+    }
+    this.seen.clear()
+    this.win = null
   }
 }

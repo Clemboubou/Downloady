@@ -139,9 +139,8 @@ const api = {
 
 export type DownloadyApi = typeof api
 
-if (process.contextIsolated) {
-  contextBridge.exposeInMainWorld('downloady', api)
-} else {
-  // @ts-ignore fallback sans isolation
-  window.downloady = api
-}
+// V3 : plus de repli « window.downloady = api » hors isolation. La fenêtre est
+// créée avec contextIsolation + sandbox, donc cette branche était du code mort
+// qui n'aurait servi qu'à exposer l'API entière à n'importe quelle page chargée
+// sans isolation. Si l'exposition échoue, on le sait tout de suite.
+contextBridge.exposeInMainWorld('downloady', api)

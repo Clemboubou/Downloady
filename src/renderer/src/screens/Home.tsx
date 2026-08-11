@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import { Search, Loader2, ClipboardPaste, Download, Music, Film, X } from 'lucide-react'
 import { Button } from '@components/ui/button'
-import { cn, formatBytes, formatDuration } from '@lib/utils'
+import { cn, formatBytes, formatDuration, ipcErrorMessage } from '@lib/utils'
 import { useDownloads } from '../stores/useDownloads'
 import { useSettings } from '../stores/useSettings'
 import { useUI } from '../stores/useUI'
 import { BulkPanel } from './BulkPanel'
 import type { DownloadRequest, MediaInfo } from '../../../shared/ipc'
-import type { AudioFormat, MediaProfile } from '../../../shared/formats'
+import type { AudioFormat, MediaProfile, VideoContainer } from '../../../shared/formats'
 import { buildAudioSelector, buildVideoSelector, expectedExt } from '../../../shared/formats'
 
 interface QualityOption {
@@ -27,9 +27,10 @@ interface QualityOption {
 function buildOptions(
   info: MediaInfo,
   profile: MediaProfile,
-  audioFormat: AudioFormat
+  audioFormat: AudioFormat,
+  container: VideoContainer
 ): QualityOption[] {
-  const videoExt = expectedExt('video', profile, audioFormat)
+  const videoExt = expectedExt('video', profile, audioFormat, container)
   const opts: QualityOption[] = [
     {
       key: 'best',
@@ -119,9 +120,13 @@ export function Home(): React.JSX.Element {
       setInfo(result)
       setSelected('best')
       setSubtitle('')
-    } catch {
+    } catch (e) {
+      // Le détail vient de yt-dlp (« Video unavailable », « Sign in to confirm
+      // your age »…) : le masquer derrière un texte générique privait
+      // l'utilisateur de la seule information exploitable.
       setError(
-        'Extraction impossible : cette page n’a pas de lien téléchargeable ou est temporairement bloquée.'
+        'Extraction impossible : cette page n’a pas de lien téléchargeable ou est temporairement bloquée.\n' +
+          ipcErrorMessage(e)
       )
     } finally {
       setAnalyzing(false)
@@ -141,7 +146,8 @@ export function Home(): React.JSX.Element {
 
   const profile: MediaProfile = settings?.mediaProfile ?? 'compatible'
   const audioFormat: AudioFormat = settings?.audioFormat ?? 'mp3'
-  const options = info ? buildOptions(info, profile, audioFormat) : []
+  const container: VideoContainer = settings?.videoContainer ?? 'mp4'
+  const options = info ? buildOptions(info, profile, audioFormat, container) : []
   const chosen = options.find((o) => o.key === selected) ?? options[0]
 
   const download = async (): Promise<void> => {
@@ -155,7 +161,12 @@ export function Home(): React.JSX.Element {
       actionType: chosen.actionType,
       subtitleLang: subtitle || null
     }
-    await start(req)
+    try {
+      await start(req)
+    } catch (e) {
+      setError(`Téléchargement impossible : ${ipcErrorMessage(e)}`)
+      return
+    }
     setScreen('downloads')
   }
 
@@ -216,7 +227,7 @@ export function Home(): React.JSX.Element {
       </div>
 
       {error && (
-        <div className="mt-4 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
+        <div className="mt-4 whitespace-pre-line rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive">
           {error}
         </div>
       )}

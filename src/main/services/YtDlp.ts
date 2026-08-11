@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'child_process'
 import { promisify } from 'util'
 import { StringDecoder } from 'node:string_decoder'
-import { delimiter } from 'path'
+import { delimiter, dirname } from 'path'
 import type { BinaryManager } from './BinaryManager'
 import type { Settings } from './Settings'
 import type { Logger } from './Logger'
@@ -46,6 +46,33 @@ function num(v: string | undefined): number | null {
 
 export interface RunningDownload {
   kill: () => void
+  /** Résolue quand le process est réellement mort (close/error). */
+  closed: Promise<void>
+}
+
+/** Limite Windows d'un chemin passé à ShellExecute (Ouvrir / Afficher le dossier). */
+const MAX_PATH_WINDOWS = 260
+/** Marge pour l'extension et les suffixes ajoutés par yt-dlp (.f137, .part, .ytdl). */
+const MARGE_SUFFIXES = 20
+
+/**
+ * Valeur de --trim-filenames à passer à yt-dlp.
+ *
+ * POURQUOI : le template borne le titre à 200 OCTETS, ce qui frôle déjà 253
+ * caractères avec le dossier par défaut. Au-delà de 260, Node lit le fichier
+ * sans broncher mais ShellExecute refuse : l'utilisateur clique sur « Ouvrir »
+ * et il ne se passe rien.
+ *
+ * Attention au comportement réel (vérifié en exécutant yt-dlp) : la limite
+ * s'applique au CHEMIN COMPLET, dossier compris, et non au seul nom de fichier.
+ * On passe donc le plafond global, pas la place restante.
+ */
+export function trimFilenamesFor(outputTemplate: string): number {
+  const dir = dirname(outputTemplate)
+  const plafond = MAX_PATH_WINDOWS - MARGE_SUFFIXES
+  // Dossier de sortie déjà démesuré : mieux vaut dépasser 260 que de laisser
+  // yt-dlp rogner dans le chemin du DOSSIER (il écrirait ailleurs, ou échouerait).
+  return Math.max(dir.length + 40, plafond)
 }
 
 /** Ordre des clients YouTube essayés en secours (le premier = défaut yt-dlp). */
@@ -343,6 +370,8 @@ export class YtDlp {
     handlers: {
       onProgress?: (p: RawProgress) => void
       onFilePath?: (path: string) => void
+      /** Nom de fichier visé, connu AVANT le téléchargement (nettoyage des résidus). */
+      onTempPath?: (path: string) => void
       onDone?: () => void
       onError?: (message: string) => void
       /** Avertissements yt-dlp remontés même quand le code de sortie vaut 0. */
@@ -370,6 +399,13 @@ export class YtDlp {
       PROGRESS_TEMPLATE,
       '--print',
       'after_move:DLFILE;%(filepath)s',
+      // Nom visé avant téléchargement : c'est le préfixe des résidus (.part,
+      // .ytdl, fragments .fNNN) à nettoyer si l'utilisateur annule.
+      '--print',
+      'before_dl:DLTEMP;%(filename)s',
+      // Chemins trop longs : ShellExecute refuse au-delà de 260 caractères.
+      '--trim-filenames',
+      String(trimFilenamesFor(opts.outputTemplate)),
       '-f',
       selector,
       '--no-playlist',
@@ -413,6 +449,10 @@ export class YtDlp {
         })
       } else if (line.startsWith('DLFILE;')) {
         handlers.onFilePath?.(line.slice('DLFILE;'.length).trim())
+      } else if (line.startsWith('DLTEMP;')) {
+        // 'NA' quand yt-dlp ne connaît pas encore le nom : rien à nettoyer.
+        const temp = line.slice('DLTEMP;'.length).trim()
+        if (temp && temp !== 'NA') handlers.onTempPath?.(temp)
       }
     }
 
@@ -445,11 +485,18 @@ export class YtDlp {
       }
     })
 
+    // Mort effective du process : tant qu'il vit, Windows verrouille le .part
+    // et tout nettoyage de résidu échouerait.
+    let signalerFin: () => void = () => {}
+    const closed = new Promise<void>((resolve) => (signalerFin = resolve))
+
     child.on('error', (err) => {
       this.logger?.error('yt-dlp/download', `${opts.url} — ${err.message}`)
+      signalerFin()
       handlers.onError?.(err.message)
     })
     child.on('close', (code, signal) => {
+      signalerFin()
       // Traite une éventuelle dernière ligne stdout non terminée par \n
       // (sinon le chemin final DLFILE peut être perdu → filePath vide).
       const rest = outBuf.trim()
@@ -478,12 +525,35 @@ export class YtDlp {
 
     return {
       kill: () => {
-        try {
-          child.kill('SIGKILL')
-        } catch {
-          /* déjà mort */
+        // Windows : yt-dlp.exe est un bundle PyInstaller qui relance le vrai
+        // programme dans un PROCESS FILS. Tuer le seul parent laisse donc le
+        // téléchargement continuer en orphelin (vérifié : le .part continue de
+        // grossir, et l'événement 'close' n'arrive jamais puisque le fils tient
+        // encore les tubes). taskkill /T tue l'arbre entier.
+        const brutal = (): void => {
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            /* déjà mort */
+          }
         }
-      }
+        if (process.platform === 'win32' && child.pid) {
+          // Surtout pas de kill() en plus : tuer le parent d'abord casse la
+          // filiation et taskkill ne retrouverait plus le fils à abattre.
+          try {
+            const tk = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+              windowsHide: true,
+              stdio: 'ignore'
+            })
+            tk.on('error', brutal)
+          } catch {
+            brutal()
+          }
+        } else {
+          brutal()
+        }
+      },
+      closed
     }
   }
 }

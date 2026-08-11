@@ -3,6 +3,7 @@ import { Play, FolderOpen, Music, Scissors, Trash2, FileVideo, Search, X } from 
 import { Button } from '@components/ui/button'
 import { realExt } from '@lib/utils'
 import { useDownloads } from '../stores/useDownloads'
+import { openFilePath, reportIpcError, showFilePath } from '../stores/useUI'
 import type { DownloadItem, TrimRequest } from '../../../shared/ipc'
 
 function TrimModal({
@@ -17,7 +18,9 @@ function TrimModal({
     'no-drag w-24 rounded-md border border-border bg-background px-2 py-1 text-sm outline-none'
 
   const run = (): void => {
-    window.downloady.media.trim(item.id, req)
+    // Sans ce catch, un ffmpeg introuvable ou une source disparue ne produisait
+    // aucun message : la fenêtre se fermait, rien ne se passait.
+    window.downloady.media.trim(item.id, req).catch((e) => reportIpcError('Découpe impossible', e))
     onClose()
   }
 
@@ -151,7 +154,7 @@ export function MyFiles(): React.JSX.Element {
                   variant="ghost"
                   size="icon"
                   title="Ouvrir"
-                  onClick={() => item.filePath && window.downloady.system.openPath(item.filePath)}
+                  onClick={() => item.filePath && openFilePath(item.filePath)}
                 >
                   <Play className="h-4 w-4" />
                 </Button>
@@ -159,7 +162,7 @@ export function MyFiles(): React.JSX.Element {
                   variant="ghost"
                   size="icon"
                   title="Afficher le dossier"
-                  onClick={() => item.filePath && window.downloady.system.showInFolder(item.filePath)}
+                  onClick={() => item.filePath && showFilePath(item.filePath)}
                 >
                   <FolderOpen className="h-4 w-4" />
                 </Button>
@@ -168,7 +171,11 @@ export function MyFiles(): React.JSX.Element {
                     variant="ghost"
                     size="icon"
                     title="Convertir en MP3"
-                    onClick={() => window.downloady.media.convertToMp3(item.id)}
+                    onClick={() =>
+                      window.downloady.media
+                        .convertToMp3(item.id)
+                        .catch((e) => reportIpcError('Conversion MP3 impossible', e))
+                    }
                   >
                     <Music className="h-4 w-4" />
                   </Button>

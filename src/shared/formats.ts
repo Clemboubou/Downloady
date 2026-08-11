@@ -11,6 +11,8 @@
 
 export type MediaProfile = 'compatible' | 'max'
 export type AudioFormat = 'mp3' | 'm4a'
+/** Conteneur vidéo produit en mode compatible (le mkv reste possible pour Vegas). */
+export type VideoContainer = 'mp4' | 'mkv'
 export type ActionType = 'video' | 'audio' | 'progressive'
 
 /**
@@ -36,23 +38,29 @@ export function buildAudioSelector(profile: MediaProfile, prefer: 'best' | 'wors
 }
 
 /**
- * Conteneur de fusion (--merge-output-format). En mode max on cible mkv :
- * c'est le seul conteneur qui accepte VP9/AV1 + Opus sans réencodage.
+ * Conteneur de fusion (--merge-output-format). En mode max on force mkv :
+ * c'est le seul conteneur qui accepte VP9/AV1 + Opus sans réencodage, le choix
+ * de l'utilisateur ne s'applique donc qu'au profil compatible.
  * L'audio seul n'est pas fusionné (c'est --audio-format qui décide).
  */
-export function mergeFormatFor(action: ActionType, profile: MediaProfile): string | undefined {
+export function mergeFormatFor(
+  action: ActionType,
+  profile: MediaProfile,
+  container: VideoContainer = 'mp4'
+): string | undefined {
   if (action === 'audio') return undefined
-  return profile === 'max' ? 'mkv' : 'mp4'
+  return profile === 'max' ? 'mkv' : container
 }
 
 /** Extension attendue, pour l'affichage AVANT téléchargement (badge de l'UI). */
 export function expectedExt(
   action: ActionType,
   profile: MediaProfile,
-  audioFormat: AudioFormat
+  audioFormat: AudioFormat,
+  container: VideoContainer = 'mp4'
 ): string {
   if (action === 'audio') return profile === 'max' ? 'auto' : audioFormat
-  return profile === 'max' ? 'mkv' : 'mp4'
+  return profile === 'max' ? 'mkv' : container
 }
 
 /**

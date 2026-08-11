@@ -191,6 +191,7 @@ function registerHandlers(): void {
       // par le même chemin que l'UI, à partir du type réellement détecté.
       const profile: MediaProfile = settings.get('mediaProfile') === 'max' ? 'max' : 'compatible'
       const audioFormat = settings.get('audioFormat') ?? 'mp3'
+      const container = settings.get('videoContainer') ?? 'mp4'
       const action: ActionType = isAudioMediaType(media.type) ? 'audio' : 'video'
       return queue.add({
         url: media.url,
@@ -198,7 +199,7 @@ function registerHandlers(): void {
         thumbnail: null,
         formatSelector:
           action === 'audio' ? buildAudioSelector(profile) : buildVideoSelector(profile),
-        ext: expectedExt(action, profile, audioFormat),
+        ext: expectedExt(action, profile, audioFormat, container),
         actionType: action,
         subtitleLang: null,
         cookieFile,
@@ -253,7 +254,13 @@ app.whenReady().then(() => {
     logger
   )
   ffmpeg = new FFmpeg(binaries, logger)
-  mediaEditor = new MediaEditor(db, ffmpeg, (item) => send(IpcEvents.DOWNLOAD_UPDATED, item))
+  mediaEditor = new MediaEditor(
+    db,
+    ffmpeg,
+    binaries,
+    (item) => send(IpcEvents.DOWNLOAD_UPDATED, item),
+    logger
+  )
   cookieBridge = new CookieBridge(BROWSER_PARTITION)
   browser = new BrowserService(BROWSER_PARTITION, {
     onNav: (state) => send(IpcEvents.BROWSER_NAV, state),

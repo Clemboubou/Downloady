@@ -11,6 +11,7 @@ import {
 import { Button } from '@components/ui/button'
 import { cn, formatBytes, formatSpeed, formatEta, realExt } from '@lib/utils'
 import { useDownloads } from '../stores/useDownloads'
+import { openFilePath, showFilePath } from '../stores/useUI'
 import type { DownloadItem, DownloadStatus } from '../../../shared/ipc'
 
 const STATUS_LABEL: Record<DownloadStatus, string> = {
@@ -34,10 +35,10 @@ const STATUS_COLOR: Record<DownloadStatus, string> = {
 function Row({ item }: { item: DownloadItem }): React.JSX.Element {
   const { pause, resume, cancel, retry, remove } = useDownloads()
   const openFile = (): void => {
-    if (item.filePath) window.downloady.system.openPath(item.filePath)
+    if (item.filePath) openFilePath(item.filePath)
   }
   const showFolder = (): void => {
-    if (item.filePath) window.downloady.system.showInFolder(item.filePath)
+    if (item.filePath) showFilePath(item.filePath)
   }
 
   return (

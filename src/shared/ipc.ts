@@ -2,7 +2,7 @@
  * Contrat IPC partagé entre le process main et le renderer.
  * Source unique de vérité pour les noms de canaux et les types de payload.
  */
-import type { AudioFormat, MediaProfile } from './formats'
+import type { AudioFormat, MediaProfile, VideoContainer } from './formats'
 
 /** Canaux invoke (requête → réponse). */
 export const IpcChannels = {
@@ -147,6 +147,11 @@ export interface SettingsData {
   mediaProfile: MediaProfile
   /** Conteneur audio produit en mode compatible (Audacity ne lit pas le m4a sans FFmpeg externe). */
   audioFormat: AudioFormat
+  /**
+   * Conteneur vidéo produit en mode compatible (--merge-output-format).
+   * Ignoré en « qualité maximale » : seul mkv y accepte VP9/AV1 + Opus.
+   */
+  videoContainer: VideoContainer
   /** Thème et langue (UI). */
   theme: 'system' | 'light' | 'dark'
   language: string
@@ -167,6 +172,7 @@ export const DEFAULT_SETTINGS: SettingsData = {
   youtubeClientFallback: true,
   mediaProfile: 'compatible',
   audioFormat: 'mp3',
+  videoContainer: 'mp4',
   theme: 'dark',
   language: 'fr'
 }

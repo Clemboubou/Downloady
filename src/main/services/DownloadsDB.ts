@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { app } from 'electron'
+import { existsSync } from 'fs'
 import { extname, join } from 'path'
 import type { Logger } from './Logger'
 import type { DownloadItem, DownloadStatus } from '../../shared/ipc'
@@ -81,14 +82,54 @@ export class DownloadsDB {
     }
   }
 
-  /** Au boot : les lignes "downloading"/"processing" interrompues repassent en pending. */
+  /**
+   * Au boot : remet d'aplomb les lignes laissées en plan par la fermeture.
+   *
+   * POURQUOI ce tri : tout repasser en 'pending' relançait aussi les lignes
+   * créées par l'éditeur média (conversion, découpe). Elles n'ont pas de
+   * sélecteur de format ni d'URL à retélécharger : la file les envoyait à
+   * yt-dlp avec « -f '' ». Elles ne sont pas non plus reprenables (le process
+   * ffmpeg est mort avec l'app) → on les marque en erreur, l'utilisateur
+   * relance la conversion depuis « Mes fichiers ».
+   */
   reconcile(): void {
-    this.db
+    const interrompu = `status IN ('downloading','processing')`
+    // Une ligne d'édition se reconnaît à son actionType, ou à défaut à son
+    // sélecteur vide (lignes créées avant l'ajout de ces types).
+    const edition = `(actionType IN ('convert','trim') OR formatSelector = '')`
+
+    const edits = this.db
+      .prepare(
+        `UPDATE downloads SET status='error', errorMessage=?, speed=NULL, eta=NULL
+         WHERE ${interrompu} AND ${edition}`
+      )
+      .run('Traitement interrompu par la fermeture de l’application — à relancer.')
+
+    const reprises = this.db
       .prepare(
         `UPDATE downloads SET status='pending', speed=NULL, eta=NULL
-         WHERE status IN ('downloading','processing')`
+         WHERE ${interrompu} AND NOT ${edition}`
       )
       .run()
+
+    // Une ligne « terminée » dont le fichier a disparu (déplacé, supprimé, ou
+    // jamais livré) ment à l'utilisateur : le bouton Ouvrir est un no-op muet.
+    const completes = this.db
+      .prepare(`SELECT id, filePath FROM downloads WHERE status='completed'`)
+      .all() as Array<{ id: string; filePath: string | null }>
+    const invalider = this.db.prepare(`UPDATE downloads SET status='error', errorMessage=? WHERE id=?`)
+    let fantomes = 0
+    for (const r of completes) {
+      if (r.filePath && existsSync(r.filePath)) continue
+      invalider.run('Fichier introuvable : il a été déplacé ou supprimé.', r.id)
+      fantomes++
+    }
+
+    this.logger?.info(
+      'db',
+      `réconciliation : ${Number(reprises.changes)} téléchargement(s) repris, ` +
+        `${Number(edits.changes)} édition(s) en erreur, ${fantomes} fichier(s) fantôme(s)`
+    )
   }
 
   private rowToItem(r: any): DownloadItem {

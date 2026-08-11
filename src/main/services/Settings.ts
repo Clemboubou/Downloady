@@ -33,7 +33,13 @@ export class Settings {
       concurrentFragments: clamp(s.concurrentFragments, 1, 16, 4),
       autoRetryIntervalSec: clamp(s.autoRetryIntervalSec, 5, 3600, 30),
       autoRetryMaxAttempts: clamp(s.autoRetryMaxAttempts, 1, 20, 3),
-      filenameTemplate: s.filenameTemplate?.trim() || DEFAULT_SETTINGS.filenameTemplate
+      filenameTemplate: s.filenameTemplate?.trim() || DEFAULT_SETTINGS.filenameTemplate,
+      // Ces trois clés pilotent directement les arguments yt-dlp/ffmpeg : une
+      // valeur inconnue (settings.json édité à la main) produirait un fichier
+      // illisible. On retombe donc sur le défaut « compatible montage ».
+      mediaProfile: s.mediaProfile === 'max' ? 'max' : 'compatible',
+      audioFormat: s.audioFormat === 'm4a' ? 'm4a' : 'mp3',
+      videoContainer: s.videoContainer === 'mkv' ? 'mkv' : 'mp4'
     }
   }
 

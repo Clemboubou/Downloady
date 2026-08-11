@@ -25,6 +25,7 @@ export function BulkPanel(): React.JSX.Element {
   // Mêmes règles de codecs que l'écran simple (profil de sortie des Paramètres).
   const profile = settings?.mediaProfile ?? 'compatible'
   const audioFormat = settings?.audioFormat ?? 'mp3'
+  const container = settings?.videoContainer ?? 'mp4'
 
   const parseUrls = (): string[] =>
     text
@@ -82,7 +83,7 @@ export function BulkPanel(): React.JSX.Element {
         title: r.title ?? r.url,
         thumbnail: r.thumbnail,
         formatSelector: audio ? buildAudioSelector(profile) : buildVideoSelector(profile),
-        ext: expectedExt(audio ? 'audio' : 'video', profile, audioFormat),
+        ext: expectedExt(audio ? 'audio' : 'video', profile, audioFormat, container),
         actionType: audio ? 'audio' : 'video',
         subtitleLang: null
       }

@@ -35,6 +35,8 @@ const NAV: { key: Screen; i18nKey: string; icon: typeof HomeIcon }[] = [
 function App(): React.JSX.Element {
   const { t } = useTranslation()
   const { screen, setScreen, dark, toggleTheme } = useUI()
+  const notice = useUI((s) => s.notice)
+  const setNotice = useUI((s) => s.setNotice)
   const initDownloads = useDownloads((s) => s.init)
   const activeCount = useDownloads((s) =>
     s.items.filter((i) => i.status === 'downloading' || i.status === 'pending' || i.status === 'paused').length
@@ -188,6 +190,20 @@ function App(): React.JSX.Element {
           )}
         </main>
       </div>
+
+      {/* Bandeau d'erreur : sans lui, un échec côté main restait invisible. */}
+      {notice && (
+        <div className="no-drag fixed bottom-4 left-1/2 z-50 flex max-w-xl -translate-x-1/2 items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive shadow-lg">
+          <span className="min-w-0 break-words">{notice}</span>
+          <button
+            onClick={() => setNotice(null)}
+            className="shrink-0 opacity-70 hover:opacity-100"
+            title="Fermer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
     </div>
   )
 }

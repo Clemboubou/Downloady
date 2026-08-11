@@ -15,6 +15,19 @@ export function realExt(filePath: string | null, fallback: string): string {
   return (m ? m[1] : fallback).toLowerCase()
 }
 
+/**
+ * Message réellement utile d'une erreur IPC.
+ *
+ * POURQUOI : Electron enrobe l'erreur du process main
+ * (« Error invoking remote method 'download:cancel': Error: <vrai message> ») ;
+ * afficher la chaîne brute noie l'information, l'ignorer la perd complètement.
+ */
+export function ipcErrorMessage(e: unknown): string {
+  const brut = e instanceof Error ? e.message : String(e)
+  const m = /Error invoking remote method '[^']*':\s*(?:[\w.]*Error:\s*)?([\s\S]*)/.exec(brut)
+  return ((m ? m[1] : brut).trim() || 'Erreur inconnue').slice(0, 300)
+}
+
 export function formatBytes(n: number | null): string {
   if (n === null || !Number.isFinite(n) || n <= 0) return '—'
   const units = ['o', 'Ko', 'Mo', 'Go', 'To']

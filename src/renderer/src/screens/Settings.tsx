@@ -179,6 +179,26 @@ export function Settings(): React.JSX.Element {
             <option value="m4a">M4A (AAC)</option>
           </select>
         </Row>
+        <Row
+          label="Conteneur vidéo"
+          hint={
+            data.mediaProfile === 'max'
+              ? 'Forcé à MKV en qualité maximale : seul conteneur qui accepte VP9/AV1 + Opus.'
+              : 'MP4 = le plus universel. MKV accepte davantage de pistes (sous-titres, langues).'
+          }
+        >
+          <select
+            className={selectInput}
+            disabled={data.mediaProfile === 'max'}
+            value={data.mediaProfile === 'max' ? 'mkv' : data.videoContainer}
+            onChange={(e) =>
+              set('videoContainer', e.target.value as SettingsData['videoContainer'])
+            }
+          >
+            <option value="mp4">MP4 (H.264 + AAC)</option>
+            <option value="mkv">MKV</option>
+          </select>
+        </Row>
       </Card>
 
       <Card title="Performance">

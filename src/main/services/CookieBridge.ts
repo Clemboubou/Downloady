@@ -1,7 +1,8 @@
 import { session as electronSession, type Session } from 'electron'
 import { app } from 'electron'
 import { join } from 'path'
-import { mkdir, writeFile } from 'fs/promises'
+import { randomUUID } from 'crypto'
+import { chmod, mkdir, writeFile } from 'fs/promises'
 
 /**
  * Exporte les cookies d'une session Electron (le navigateur intégré) vers un
@@ -34,11 +35,14 @@ export class CookieBridge {
       return null
     }
 
-    // Récupère les cookies applicables à l'URL + ceux du domaine parent.
+    // Cookies de l'hôte + ceux de ses domaines parents, et RIEN d'autre.
+    // POURQUOI la comparaison est stricte : un simple endsWith laissait passer
+    // « evil-youtube.com » pour l'hôte « youtube.com ». Ces cookies partaient
+    // ensuite dans le cookies.txt donné à yt-dlp, donc au serveur distant.
     const cookies = await this.session.cookies.get({})
     const applicable = cookies.filter((c) => {
       const dom = c.domain?.replace(/^\./, '') ?? ''
-      return host === dom || host.endsWith('.' + dom) || dom.endsWith(host)
+      return dom !== '' && (host === dom || host.endsWith('.' + dom))
     })
     if (applicable.length === 0) return null
 
@@ -54,8 +58,15 @@ export class CookieBridge {
 
     await mkdir(this.tmpDir, { recursive: true })
     const safeHost = host.replace(/[^a-z0-9.-]/gi, '_')
-    const file = join(this.tmpDir, `cookies-${safeHost}.txt`)
-    await writeFile(file, lines.join('\n'), 'utf-8')
+    // Un fichier par export : la file le supprime dès la fin du job, un nom
+    // partagé entre deux jobs du même hôte casserait celui qui tourne encore.
+    const file = join(this.tmpDir, `cookies-${safeHost}-${randomUUID().slice(0, 8)}.txt`)
+    // 0600 : ce fichier contient des jetons de session en clair. Le mode passé à
+    // writeFile ne s'applique qu'à la création, d'où le chmod explicite.
+    await writeFile(file, lines.join('\n'), { encoding: 'utf-8', mode: 0o600 })
+    await chmod(file, 0o600).catch(() => {
+      /* système de fichiers sans permissions POSIX (FAT/exFAT) */
+    })
     return file
   }
 }

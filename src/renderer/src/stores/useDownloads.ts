@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { reportIpcError } from './useUI'
 import type { DownloadItem, DownloadProgress, DownloadRequest } from '../../../shared/ipc'
 
 interface DownloadsState {
@@ -6,12 +7,20 @@ interface DownloadsState {
   initialized: boolean
   init: () => Promise<void>
   start: (req: DownloadRequest) => Promise<void>
-  pause: (id: string) => void
-  resume: (id: string) => void
-  cancel: (id: string) => void
-  retry: (id: string) => void
-  remove: (id: string) => void
-  clearCompleted: () => void
+  pause: (id: string) => Promise<void>
+  resume: (id: string) => Promise<void>
+  cancel: (id: string) => Promise<void>
+  retry: (id: string) => Promise<void>
+  remove: (id: string) => Promise<void>
+  clearCompleted: () => Promise<void>
+}
+
+/** Toute action IPC passe par ici : aucun échec ne peut rester silencieux. */
+function garde(action: string, appel: Promise<unknown>): Promise<void> {
+  return appel.then(
+    () => undefined,
+    (e) => reportIpcError(action, e)
+  )
 }
 
 export const useDownloads = create<DownloadsState>((set, get) => ({
@@ -55,27 +64,22 @@ export const useDownloads = create<DownloadsState>((set, get) => ({
   },
 
   start: async (req) => {
+    // Le démarrage remonte son erreur à l'appelant (l'accueil l'affiche en place).
     await window.downloady.downloads.start(req)
   },
-  pause: (id) => {
-    window.downloady.downloads.pause(id)
-  },
-  resume: (id) => {
-    window.downloady.downloads.resume(id)
-  },
+  pause: (id) => garde('Mise en pause impossible', window.downloady.downloads.pause(id)),
+  resume: (id) => garde('Reprise impossible', window.downloady.downloads.resume(id)),
   cancel: (id) => {
-    window.downloady.downloads.cancel(id)
     set((s) => ({ items: s.items.filter((i) => i.id !== id) }))
+    return garde('Annulation impossible', window.downloady.downloads.cancel(id))
   },
-  retry: (id) => {
-    window.downloady.downloads.retry(id)
-  },
+  retry: (id) => garde('Nouvelle tentative impossible', window.downloady.downloads.retry(id)),
   remove: (id) => {
-    window.downloady.downloads.remove(id)
     set((s) => ({ items: s.items.filter((i) => i.id !== id) }))
+    return garde('Suppression impossible', window.downloady.downloads.remove(id))
   },
   clearCompleted: () => {
-    window.downloady.downloads.clearCompleted()
     set((s) => ({ items: s.items.filter((i) => i.status !== 'completed') }))
+    return garde('Nettoyage impossible', window.downloady.downloads.clearCompleted())
   }
 }))

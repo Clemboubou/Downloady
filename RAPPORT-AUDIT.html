@@ -91,6 +91,13 @@
 <h1>Downloady — audit de la sortie média</h1>
 <p class="sous">11 août 2026 · Déclencheur : fichiers refusés à l'import par Audacity et Sony Vegas · 10 agents d'analyse + 4 niveaux de tests exécutés</p>
 
+<div class="verdict" style="border-left-color: var(--vert)">
+<p><strong>Correctifs appliqués — les 31 findings sont traités.</strong> Trois lots successifs : <code>2053e4b</code> (rouge), <code>e206695</code> (jaune), <code>dfba488</code> (vert). Point de retour avant modification : <code>906a5ba</code>.</p>
+<p><strong>Résultat mesuré :</strong> 51 tests réussis, 1 échec — le seul restant porte sur les 9 fichiers téléchargés <em>avant</em> les correctifs, qui resteront en AV1/Opus tant qu'ils ne seront pas retéléchargés.</p>
+<p>Vérifié en conditions réelles : un téléchargement audio produit désormais un <strong>MP3</strong> lisible par Audacity, un téléchargement vidéo un <strong>MP4 H.264 + AAC</strong> importable dans Vegas, et l'application démarre avec sa migration de base appliquée. Le détail de chaque correctif est dans les fiches ci-dessous.</p>
+<p class="note">Un choix a changé en cours de route : le format audio par défaut est le <strong>MP3</strong> et non le m4a — Audacity ne lit pas davantage le m4a que le WebM sans FFmpeg externe.</p>
+</div>
+
 <div class="verdict">
 <p><strong>Le fichier n'est pas corrompu.</strong> Le <code>.webm</code> d'Aznavour a un conteneur Matroska valide et contient une piste Opus lisible de 2 min 21 s. VLC la lit sans problème.</p>
 <p><strong>Le problème est le format choisi, pas le fichier écrit.</strong> Downloady demande à yt-dlp « la meilleure qualité » sans jamais contraindre les codecs. YouTube répond par ce qu'il a de mieux : <strong>AV1 ou VP9</strong> pour la vidéo, <strong>Opus</strong> pour l'audio. Ni Vegas ni Audacity ne décodent ces trois codecs nativement — quelle que soit l'extension du fichier.</p>

@@ -1,28 +1,21 @@
 import { DatabaseSync } from 'node:sqlite'
 import { app } from 'electron'
-import { join } from 'path'
+import { extname, join } from 'path'
+import type { Logger } from './Logger'
 import type { DownloadItem, DownloadStatus } from '../../shared/ipc'
 
-const SCHEMA_VERSION = 1
-
 /**
- * Persistance de la file de téléchargements (node:sqlite, sync API).
- * WAL + synchronous=NORMAL. Réconciliation des lignes interrompues au boot.
+ * Chaîne de migrations : l'entrée d'index 0 fait passer le schéma de la version 0
+ * à la version 1, l'entrée 1 de la 1 à la 2, etc.
+ *
+ * POURQUOI : l'ancienne version écrivait `PRAGMA user_version` sans jamais le
+ * lire et se contentait de CREATE TABLE IF NOT EXISTS. Toute colonne ajoutée
+ * ensuite n'aurait jamais été créée sur une base déjà existante.
  */
-export class DownloadsDB {
-  private db: DatabaseSync
-
-  constructor() {
-    const dbPath = join(app.getPath('userData'), 'downloads.db')
-    this.db = new DatabaseSync(dbPath)
-    this.db.exec('PRAGMA journal_mode = WAL')
-    this.db.exec('PRAGMA synchronous = NORMAL')
-    this.db.exec('PRAGMA busy_timeout = 5000')
-    this.migrate()
-  }
-
-  private migrate(): void {
-    this.db.exec(`
+const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
+  // v1 — schéma initial.
+  (db) =>
+    db.exec(`
       CREATE TABLE IF NOT EXISTS downloads (
         id TEXT PRIMARY KEY,
         url TEXT NOT NULL,
@@ -44,8 +37,48 @@ export class DownloadsDB {
       );
       CREATE INDEX IF NOT EXISTS idx_downloads_status ON downloads(status);
       CREATE INDEX IF NOT EXISTS idx_downloads_createdAt ON downloads(createdAt);
-    `)
-    this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
+    `),
+
+  // v2 — réconcilie `ext` avec l'extension réelle du fichier livré (R5).
+  // Les lignes existantes annoncent le format demandé (« m4a ») et non le
+  // format obtenu (« webm ») : on répare les données déjà en base.
+  (db) => {
+    const rows = db
+      .prepare(`SELECT id, filePath FROM downloads WHERE filePath IS NOT NULL AND filePath <> ''`)
+      .all() as Array<{ id: string; filePath: string }>
+    const update = db.prepare(`UPDATE downloads SET ext=? WHERE id=?`)
+    for (const r of rows) {
+      const ext = extname(String(r.filePath)).slice(1).toLowerCase()
+      if (ext) update.run(ext, r.id)
+    }
+  }
+]
+
+/**
+ * Persistance de la file de téléchargements (node:sqlite, sync API).
+ * WAL + synchronous=NORMAL. Réconciliation des lignes interrompues au boot.
+ */
+export class DownloadsDB {
+  private db: DatabaseSync
+
+  constructor(private readonly logger?: Logger) {
+    const dbPath = join(app.getPath('userData'), 'downloads.db')
+    this.db = new DatabaseSync(dbPath)
+    this.db.exec('PRAGMA journal_mode = WAL')
+    this.db.exec('PRAGMA synchronous = NORMAL')
+    this.db.exec('PRAGMA busy_timeout = 5000')
+    this.migrate()
+  }
+
+  /** Applique les migrations manquantes en lisant réellement `user_version`. */
+  private migrate(): void {
+    const row = this.db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
+    const from = Number(row?.user_version ?? 0)
+    for (let v = from; v < MIGRATIONS.length; v++) {
+      MIGRATIONS[v](this.db)
+      this.db.exec(`PRAGMA user_version = ${v + 1}`)
+      this.logger?.info('db', `migration ${v} -> ${v + 1} appliquée`)
+    }
   }
 
   /** Au boot : les lignes "downloading"/"processing" interrompues repassent en pending. */
@@ -127,11 +160,16 @@ export class DownloadsDB {
   }
 
   setCompleted(id: string, filePath: string): void {
+    // R5 : l'extension n'est connue qu'APRÈS coup (yt-dlp/ffmpeg décident du
+    // conteneur final). On la dérive du chemin réel plutôt que de garder celle
+    // devinée par l'UI avant le téléchargement.
+    const ext = extname(filePath).slice(1).toLowerCase()
     this.db
       .prepare(
-        `UPDATE downloads SET status='completed', progress=100, filePath=?, speed=NULL, eta=NULL WHERE id=?`
+        `UPDATE downloads SET status='completed', progress=100, filePath=?,
+         ext=COALESCE(NULLIF(?,''), ext), speed=NULL, eta=NULL WHERE id=?`
       )
-      .run(filePath, id)
+      .run(filePath, ext, id)
   }
 
   get(id: string): DownloadItem | null {

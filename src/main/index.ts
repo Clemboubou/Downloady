@@ -5,6 +5,14 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type { DownloadRequest } from '../shared/ipc'
 import type { SettingsData, Rect, TrimRequest } from '../shared/ipc'
+import type { ActionType, MediaProfile } from '../shared/formats'
+import {
+  buildAudioSelector,
+  buildVideoSelector,
+  expectedExt,
+  isAudioMediaType
+} from '../shared/formats'
+import { Logger } from './services/Logger'
 import { BinaryManager } from './services/BinaryManager'
 import { YtDlp } from './services/YtDlp'
 import { DownloadsDB } from './services/DownloadsDB'
@@ -24,6 +32,7 @@ let updater: Updater
 let pendingDeepLink: string | null = null
 
 // Services (initialisés au ready).
+let logger: Logger
 let binaries: BinaryManager
 let db: DownloadsDB
 let ytdlp: YtDlp
@@ -105,6 +114,8 @@ function registerHandlers(): void {
   ipcMain.handle(IpcChannels.OPEN_EXTERNAL, (_e, url: string) => {
     if (/^https?:\/\//.test(url)) shell.openExternal(url)
   })
+  // Journal : c'est là que se lisent les arguments yt-dlp/ffmpeg et leur stderr.
+  ipcMain.handle(IpcChannels.OPEN_LOGS, () => shell.openPath(logger.directory))
 
   // ── Binaires ──
   ipcMain.handle(IpcChannels.BIN_STATUS, () => binaries.status())
@@ -171,17 +182,24 @@ function registerHandlers(): void {
   ipcMain.handle(IpcChannels.BROWSER_CLEAR_MEDIA, () => browser.clearMedia())
   ipcMain.handle(
     IpcChannels.BROWSER_DOWNLOAD_MEDIA,
-    async (_e, media: { url: string; title: string; pageUrl: string }) => {
+    async (_e, media: { url: string; title: string; pageUrl: string; type?: string }) => {
       // Réutilise les cookies + UA de la session navigateur (anti-blocage).
       const cookieFile = await cookieBridge.exportForUrl(media.url).catch(() => null)
       const userAgent = cookieBridge.userAgent()
+      // La capture fabriquait une requête en dur ('best' / 'mp4' / 'progressive') :
+      // le type détecté était ignoré et aucun conteneur n'était imposé. On repasse
+      // par le même chemin que l'UI, à partir du type réellement détecté.
+      const profile: MediaProfile = settings.get('mediaProfile') === 'max' ? 'max' : 'compatible'
+      const audioFormat = settings.get('audioFormat') ?? 'mp3'
+      const action: ActionType = isAudioMediaType(media.type) ? 'audio' : 'video'
       return queue.add({
         url: media.url,
         title: media.title || media.url,
         thumbnail: null,
-        formatSelector: 'best',
-        ext: 'mp4',
-        actionType: 'progressive',
+        formatSelector:
+          action === 'audio' ? buildAudioSelector(profile) : buildVideoSelector(profile),
+        ext: expectedExt(action, profile, audioFormat),
+        actionType: action,
         subtitleLang: null,
         cookieFile,
         userAgent
@@ -217,16 +235,24 @@ app.whenReady().then(() => {
   }
 
   // Init des services.
+  logger = new Logger(join(app.getPath('userData'), 'logs'))
+  logger.info('app', `démarrage de Downloady v${app.getVersion()}`)
   settings = new Settings()
-  binaries = new BinaryManager()
-  db = new DownloadsDB()
+  binaries = new BinaryManager(logger)
+  db = new DownloadsDB(logger)
   db.reconcile()
-  ytdlp = new YtDlp(binaries, settings)
-  queue = new DownloadQueue(ytdlp, db, settings, {
-    onProgress: (p) => send(IpcEvents.DOWNLOAD_PROGRESS, p),
-    onUpdated: (item) => send(IpcEvents.DOWNLOAD_UPDATED, item)
-  })
-  ffmpeg = new FFmpeg(binaries)
+  ytdlp = new YtDlp(binaries, settings, logger)
+  queue = new DownloadQueue(
+    ytdlp,
+    db,
+    settings,
+    {
+      onProgress: (p) => send(IpcEvents.DOWNLOAD_PROGRESS, p),
+      onUpdated: (item) => send(IpcEvents.DOWNLOAD_UPDATED, item)
+    },
+    logger
+  )
+  ffmpeg = new FFmpeg(binaries, logger)
   mediaEditor = new MediaEditor(db, ffmpeg, (item) => send(IpcEvents.DOWNLOAD_UPDATED, item))
   cookieBridge = new CookieBridge(BROWSER_PARTITION)
   browser = new BrowserService(BROWSER_PARTITION, {

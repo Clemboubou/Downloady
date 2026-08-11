@@ -3,9 +3,12 @@ import { Search, Loader2, ClipboardPaste, Download, Music, Film, X } from 'lucid
 import { Button } from '@components/ui/button'
 import { cn, formatBytes, formatDuration } from '@lib/utils'
 import { useDownloads } from '../stores/useDownloads'
+import { useSettings } from '../stores/useSettings'
 import { useUI } from '../stores/useUI'
 import { BulkPanel } from './BulkPanel'
 import type { DownloadRequest, MediaInfo } from '../../../shared/ipc'
+import type { AudioFormat, MediaProfile } from '../../../shared/formats'
+import { buildAudioSelector, buildVideoSelector, expectedExt } from '../../../shared/formats'
 
 interface QualityOption {
   key: string
@@ -16,13 +19,26 @@ interface QualityOption {
   filesize: number | null
 }
 
-function buildOptions(info: MediaInfo): QualityOption[] {
+/**
+ * Les sélecteurs sont construits depuis le profil de sortie (Paramètres) :
+ * en « compatible montage » ils imposent H.264 + AAC, sans quoi YouTube sert
+ * de l'AV1/VP9 + Opus que Vegas et Audacity refusent.
+ */
+function buildOptions(
+  info: MediaInfo,
+  profile: MediaProfile,
+  audioFormat: AudioFormat
+): QualityOption[] {
+  const videoExt = expectedExt('video', profile, audioFormat)
   const opts: QualityOption[] = [
     {
       key: 'best',
-      label: 'Meilleure qualité (vidéo + audio)',
-      selector: 'bestvideo+bestaudio/best',
-      ext: 'mp4',
+      label:
+        profile === 'max'
+          ? 'Qualité maximale (vidéo + audio)'
+          : 'Meilleure qualité compatible montage',
+      selector: buildVideoSelector(profile),
+      ext: videoExt,
       actionType: 'video',
       filesize: null
     }
@@ -40,8 +56,8 @@ function buildOptions(info: MediaInfo): QualityOption[] {
     opts.push({
       key: `v${h}`,
       label: `${h}p`,
-      selector: `bestvideo[height<=${h}]+bestaudio/best[height<=${h}]`,
-      ext: 'mp4',
+      selector: buildVideoSelector(profile, h),
+      ext: videoExt,
       actionType: 'video',
       filesize: best?.filesize ?? null
     })
@@ -49,9 +65,12 @@ function buildOptions(info: MediaInfo): QualityOption[] {
 
   opts.push({
     key: 'audio',
-    label: 'Audio seul (meilleure qualité)',
-    selector: 'bestaudio/best',
-    ext: 'm4a',
+    label:
+      profile === 'max'
+        ? 'Audio seul (flux natif)'
+        : `Audio seul (${audioFormat.toUpperCase()})`,
+    selector: buildAudioSelector(profile),
+    ext: expectedExt('audio', profile, audioFormat),
     actionType: 'audio',
     filesize: null
   })
@@ -68,9 +87,16 @@ export function Home(): React.JSX.Element {
   const [subtitle, setSubtitle] = useState<string>('')
   const [mode, setMode] = useState<'single' | 'bulk'>('single')
   const start = useDownloads((s) => s.start)
+  const settings = useSettings((s) => s.data)
+  const loadSettings = useSettings((s) => s.load)
   const setScreen = useUI((s) => s.setScreen)
   const pendingExtractUrl = useUI((s) => s.pendingExtractUrl)
   const setPendingExtractUrl = useUI((s) => s.setPendingExtractUrl)
+
+  // Les sélecteurs dépendent du profil de sortie : il faut les réglages.
+  useEffect(() => {
+    if (!settings) void loadSettings()
+  }, [settings, loadSettings])
 
   // Deep-link : préremplit et lance l'analyse automatiquement.
   useEffect(() => {
@@ -113,7 +139,9 @@ export function Home(): React.JSX.Element {
     }
   }
 
-  const options = info ? buildOptions(info) : []
+  const profile: MediaProfile = settings?.mediaProfile ?? 'compatible'
+  const audioFormat: AudioFormat = settings?.audioFormat ?? 'mp3'
+  const options = info ? buildOptions(info, profile, audioFormat) : []
   const chosen = options.find((o) => o.key === selected) ?? options[0]
 
   const download = async (): Promise<void> => {
@@ -244,6 +272,14 @@ export function Home(): React.JSX.Element {
               </button>
             ))}
           </div>
+
+          {/* Rappel du profil de sortie : c'est lui qui décide des codecs. */}
+          <p className="mt-2 text-xs text-muted-foreground">
+            {profile === 'max'
+              ? 'Profil « qualité maximale » : flux natifs (AV1/VP9 + Opus), refusés par Sony Vegas et Audacity.'
+              : `Profil « compatible montage » : H.264 + AAC en MP4, audio en ${audioFormat.toUpperCase()}.`}{' '}
+            Modifiable dans Paramètres.
+          </p>
 
           {/* Sous-titres */}
           {info.subtitles.length > 0 && (

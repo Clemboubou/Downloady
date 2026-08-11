@@ -33,7 +33,8 @@ const api = {
     showInFolder: (path: string): Promise<void> =>
       ipcRenderer.invoke(IpcChannels.SHOW_IN_FOLDER, path),
     openExternal: (url: string): Promise<void> =>
-      ipcRenderer.invoke(IpcChannels.OPEN_EXTERNAL, url)
+      ipcRenderer.invoke(IpcChannels.OPEN_EXTERNAL, url),
+    openLogs: (): Promise<string> => ipcRenderer.invoke(IpcChannels.OPEN_LOGS)
   },
   binaries: {
     status: (): Promise<BinaryStatus[]> => ipcRenderer.invoke(IpcChannels.BIN_STATUS),
@@ -93,6 +94,8 @@ const api = {
       url: string
       title: string
       pageUrl: string
+      /** Type détecté (extension ou content-type) : décide audio vs vidéo. */
+      type: string
     }): Promise<DownloadItem> => ipcRenderer.invoke(IpcChannels.BROWSER_DOWNLOAD_MEDIA, media)
   },
   events: {

@@ -12,6 +12,8 @@
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "test": "node tests/run-all.mjs",
+    "test:offline": "node tests/run-all.mjs 1 4",
     "build:win": "electron-vite build && electron-builder --win"
   },
   "devDependencies": {

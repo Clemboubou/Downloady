@@ -172,7 +172,9 @@ export function Browser(): React.JSX.Element {
                         window.downloady.browser.downloadMedia({
                           url: m.url,
                           title: m.pageTitle,
-                          pageUrl: m.pageUrl
+                          pageUrl: m.pageUrl,
+                          // Le type détecté décide du format demandé (audio vs vidéo).
+                          type: m.type
                         })
                         setScreen('downloads')
                       }}

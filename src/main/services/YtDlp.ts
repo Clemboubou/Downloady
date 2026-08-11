@@ -1,9 +1,13 @@
 import { spawn, execFile } from 'child_process'
 import { promisify } from 'util'
+import { StringDecoder } from 'node:string_decoder'
 import { delimiter } from 'path'
 import type { BinaryManager } from './BinaryManager'
 import type { Settings } from './Settings'
+import type { Logger } from './Logger'
 import type { MediaFormat, MediaInfo, SubtitleTrack } from '../../shared/ipc'
+import type { AudioFormat, MediaProfile } from '../../shared/formats'
+import { buildAudioSelector, buildVideoSelector, isAudioOnlySelector } from '../../shared/formats'
 import { isYoutube } from './errors'
 
 const execFileAsync = promisify(execFile)
@@ -54,8 +58,32 @@ export const YT_CLIENT_FALLBACK = ['', 'tv,mweb', 'android_vr,web_safari']
 export class YtDlp {
   constructor(
     private readonly bin: BinaryManager,
-    private readonly settings: Settings
+    private readonly settings: Settings,
+    private readonly logger?: Logger
   ) {}
+
+  /** Profil de sortie courant (défaut : compatible montage). */
+  private profile(): MediaProfile {
+    return this.settings.get('mediaProfile') === 'max' ? 'max' : 'compatible'
+  }
+
+  /** Conteneur audio demandé en mode compatible (défaut MP3, lisible par Audacity). */
+  private audioFormat(): AudioFormat {
+    return this.settings.get('audioFormat') === 'm4a' ? 'm4a' : 'mp3'
+  }
+
+  /**
+   * Dernier rempart avant le lancement : contraint les codecs selon le profil.
+   * L'UI construit déjà le bon sélecteur, mais tous les chemins d'entrée
+   * (deep-link, capture navigateur, ancienne ligne rejouée) passent ici.
+   */
+  private applyCodecPolicy(selector: string, audioOnly: boolean, profile: MediaProfile): string {
+    // Un sélecteur explicite (« 137+140 ») exprime un choix précis : on n'y touche pas.
+    if (!/best|worst/i.test(selector)) return selector
+    if (audioOnly) return buildAudioSelector(profile, /worst/i.test(selector) ? 'worst' : 'best')
+    const height = Number(selector.match(/height<=(\d+)/)?.[1]) || null
+    return buildVideoSelector(profile, height)
+  }
 
   /** Env des subprocess : ajoute le dossier bin au PATH (pour que yt-dlp trouve Deno/ffmpeg). */
   private env(): NodeJS.ProcessEnv {
@@ -106,6 +134,11 @@ export class YtDlp {
   private async runAnalyze(url: string, client: string): Promise<MediaInfo> {
     const args = [
       '--dump-single-json',
+      // L'analyse reste silencieuse (le JSON est la seule sortie utile), mais
+      // l'encodage doit être forcé : sans lui yt-dlp encode en cp1252 avec
+      // errors='ignore' et supprime purement et simplement ’ – € et emojis.
+      '--encoding',
+      'utf-8',
       '--no-warnings',
       '--no-playlist',
       ...this.settingsArgs(),
@@ -113,12 +146,20 @@ export class YtDlp {
       '--',
       url
     ]
-    const { stdout } = await execFileAsync(this.bin.ytdlpPath, args, {
-      maxBuffer: 128 * 1024 * 1024,
-      timeout: 120_000,
-      env: this.env()
-    })
-    return this.normalize(JSON.parse(stdout), url)
+    this.logger?.command('yt-dlp/analyze', this.bin.ytdlpPath, args)
+    try {
+      const { stdout } = await execFileAsync(this.bin.ytdlpPath, args, {
+        maxBuffer: 128 * 1024 * 1024,
+        timeout: 120_000,
+        encoding: 'utf8',
+        env: this.env()
+      })
+      return this.normalize(JSON.parse(stdout), url)
+    } catch (e) {
+      const err = e as { stderr?: string; message?: string }
+      this.logger?.error('yt-dlp/analyze', `${url} — ${err.stderr || err.message || 'échec'}`)
+      throw e
+    }
   }
 
   private normalize(raw: any, url: string): MediaInfo {
@@ -254,14 +295,18 @@ export class YtDlp {
     const args = [
       '--flat-playlist',
       '--dump-single-json',
+      '--encoding',
+      'utf-8',
       '--no-warnings',
       ...this.settingsArgs(),
       '--',
       url
     ]
+    this.logger?.command('yt-dlp/playlist', this.bin.ytdlpPath, args)
     const { stdout } = await execFileAsync(this.bin.ytdlpPath, args, {
       maxBuffer: 128 * 1024 * 1024,
       timeout: 120_000,
+      encoding: 'utf8',
       env: this.env()
     })
     const raw = JSON.parse(stdout)
@@ -287,6 +332,8 @@ export class YtDlp {
       formatSelector: string
       outputTemplate: string
       mergeFormat?: string
+      /** Forcé par l'appelant ; sinon déduit du sélecteur. */
+      audioOnly?: boolean
       subtitleLang?: string | null
       clientIndex?: number
       cookieFile?: string | null
@@ -298,6 +345,8 @@ export class YtDlp {
       onFilePath?: (path: string) => void
       onDone?: () => void
       onError?: (message: string) => void
+      /** Avertissements yt-dlp remontés même quand le code de sortie vaut 0. */
+      onWarning?: (message: string) => void
     }
   ): RunningDownload {
     assertSafeUrl(opts.url)
@@ -305,9 +354,16 @@ export class YtDlp {
     const clients = this.clients(opts.url)
     const client = clients[Math.min(opts.clientIndex ?? 0, clients.length - 1)] ?? ''
 
+    const profile = this.profile()
+    const audioOnly = opts.audioOnly ?? isAudioOnlySelector(opts.formatSelector)
+    const selector = this.applyCodecPolicy(opts.formatSelector, audioOnly, profile)
+
     const args = [
       '--newline',
-      '--no-warnings',
+      // Pas de --no-warnings ici : c'est lui qui masquait « ffprobe not found »
+      // et « Requested formats are incompatible for merge ».
+      '--encoding',
+      'utf-8',
       // --print implique --quiet (qui masque la progression) : --progress la réactive.
       '--progress',
       '--progress-template',
@@ -315,7 +371,7 @@ export class YtDlp {
       '--print',
       'after_move:DLFILE;%(filepath)s',
       '-f',
-      opts.formatSelector,
+      selector,
       '--no-playlist',
       '-c',
       '--retries',
@@ -327,7 +383,12 @@ export class YtDlp {
       '-o',
       opts.outputTemplate
     ]
-    if (opts.mergeFormat) args.push('--merge-output-format', opts.mergeFormat)
+    // Audio seul : sans extraction, yt-dlp écrit le flux natif Opus/WebM que ni
+    // Audacity ni Vegas ne savent lire. --audio-quality 0 = meilleure qualité VBR.
+    if (audioOnly && profile === 'compatible') {
+      args.push('-x', '--audio-format', this.audioFormat(), '--audio-quality', '0')
+    }
+    if (opts.mergeFormat && !audioOnly) args.push('--merge-output-format', opts.mergeFormat)
     if (opts.subtitleLang) args.push('--write-subs', '--sub-langs', opts.subtitleLang, '--embed-subs')
     // Cookies + UA de la session navigateur (cohérence anti-blocage).
     if (opts.cookieFile) args.push('--cookies', opts.cookieFile)
@@ -335,8 +396,10 @@ export class YtDlp {
     if (opts.extraArgs) args.push(...opts.extraArgs)
     args.push('--', opts.url)
 
+    this.logger?.command('yt-dlp/download', this.bin.ytdlpPath, args)
     const child = spawn(this.bin.ytdlpPath, args, { windowsHide: true, env: this.env() })
     let stderrTail = ''
+    const warnings: string[] = []
 
     const handleLine = (line: string): void => {
       if (line.startsWith(PROGRESS_PREFIX)) {
@@ -353,13 +416,18 @@ export class YtDlp {
       }
     }
 
-    // Sur Windows, yt-dlp écrit stdout dans le codepage ANSI (cp1252), pas UTF-8.
-    // Décoder en UTF-8 corromprait les accents du chemin final (é, à…) → fichier
-    // introuvable. latin1 est mono-octet (pas de coupure de caractère entre chunks).
-    const streamEncoding: BufferEncoding = process.platform === 'win32' ? 'latin1' : 'utf8'
+    // Avec --encoding utf-8, yt-dlp écrit en UTF-8 sur les deux flux. Le
+    // StringDecoder gère les caractères coupés entre deux chunks (l'ancien
+    // décodage latin1 ne coïncidait avec cp1252 que sur 0xA0-0xFF : ’ – €
+    // ressortaient mojibakés et le fichier devenait introuvable).
+    const outDecoder = new StringDecoder('utf8')
+    const errDecoder = new StringDecoder('utf8')
+    const decode = (d: Buffer | string, dec: StringDecoder): string =>
+      typeof d === 'string' ? d : dec.write(d)
+
     let outBuf = ''
     child.stdout.on('data', (d: Buffer) => {
-      outBuf += d.toString(streamEncoding)
+      outBuf += decode(d, outDecoder)
       let i: number
       while ((i = outBuf.indexOf('\n')) >= 0) {
         handleLine(outBuf.slice(0, i).trim())
@@ -367,10 +435,20 @@ export class YtDlp {
       }
     })
     child.stderr.on('data', (d: Buffer) => {
-      stderrTail = (stderrTail + d.toString()).slice(-2000)
+      const chunk = decode(d, errDecoder)
+      stderrTail = (stderrTail + chunk).slice(-4000)
+      for (const line of chunk.split('\n')) {
+        const l = line.trim()
+        if (l.startsWith('WARNING:') && !warnings.includes(l) && warnings.length < 20) {
+          warnings.push(l)
+        }
+      }
     })
 
-    child.on('error', (err) => handlers.onError?.(err.message))
+    child.on('error', (err) => {
+      this.logger?.error('yt-dlp/download', `${opts.url} — ${err.message}`)
+      handlers.onError?.(err.message)
+    })
     child.on('close', (code, signal) => {
       // Traite une éventuelle dernière ligne stdout non terminée par \n
       // (sinon le chemin final DLFILE peut être perdu → filePath vide).
@@ -378,8 +456,24 @@ export class YtDlp {
       if (rest) handleLine(rest)
       outBuf = ''
       if (signal) return
-      if (code === 0) handlers.onDone?.()
-      else handlers.onError?.(stderrTail.trim() || `yt-dlp a quitté avec le code ${code}`)
+      // Les avertissements sont remontés MÊME en code 0 : « Requested formats are
+      // incompatible » n'est pas une erreur pour yt-dlp, mais produit un fichier
+      // inexploitable pour l'utilisateur.
+      if (warnings.length) {
+        const message = warnings.join('\n')
+        this.logger?.warn('yt-dlp/download', `${opts.url}\n${message}`)
+        handlers.onWarning?.(message)
+      }
+      if (code === 0) {
+        this.logger?.info('yt-dlp/download', `terminé (code 0) — ${opts.url}`)
+        handlers.onDone?.()
+      } else {
+        this.logger?.error(
+          'yt-dlp/download',
+          `code ${code} — ${opts.url}\n${stderrTail.trim()}`
+        )
+        handlers.onError?.(stderrTail.trim() || `yt-dlp a quitté avec le code ${code}`)
+      }
     })
 
     return {

@@ -9,7 +9,7 @@ import {
   Loader2
 } from 'lucide-react'
 import { Button } from '@components/ui/button'
-import { cn, formatBytes, formatSpeed, formatEta } from '@lib/utils'
+import { cn, formatBytes, formatSpeed, formatEta, realExt } from '@lib/utils'
 import { useDownloads } from '../stores/useDownloads'
 import type { DownloadItem, DownloadStatus } from '../../../shared/ipc'
 
@@ -90,7 +90,9 @@ function Row({ item }: { item: DownloadItem }): React.JSX.Element {
                 {item.errorMessage?.slice(0, 80) ?? 'Erreur'}
               </span>
             )}
-            {item.status === 'completed' && <span>{item.ext.toUpperCase()}</span>}
+            {item.status === 'completed' && (
+              <span>{realExt(item.filePath, item.ext).toUpperCase()}</span>
+            )}
           </span>
 
           {/* Actions */}

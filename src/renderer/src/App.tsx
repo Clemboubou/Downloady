@@ -52,8 +52,10 @@ function App(): React.JSX.Element {
       .status()
       .then((s) =>
         setReady(
+          // ffprobe compte parmi les indispensables : yt-dlp l'épingle via
+          // --ffmpeg-location et sans lui le post-traitement se dégrade en silence.
           s
-            .filter((b) => b.name === 'yt-dlp' || b.name === 'ffmpeg')
+            .filter((b) => b.name === 'yt-dlp' || b.name === 'ffmpeg' || b.name === 'ffprobe')
             .every((b) => b.installed)
         )
       )

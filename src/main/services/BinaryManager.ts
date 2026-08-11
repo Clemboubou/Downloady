@@ -6,6 +6,7 @@ import { execFile } from 'child_process'
 import { promisify } from 'util'
 import extract from 'extract-zip'
 import { downloadFile } from './httpDownload'
+import type { Logger } from './Logger'
 import type { BinaryStatus } from '../../shared/ipc'
 
 const execFileAsync = promisify(execFile)
@@ -54,12 +55,18 @@ export class BinaryManager {
   private readonly binDir = join(app.getPath('userData'), 'bin')
   private readonly platform = currentPlatform()
 
+  constructor(private readonly logger?: Logger) {}
+
   get ytdlpPath(): string {
     return join(this.binDir, this.platform === 'win' ? 'yt-dlp.exe' : 'yt-dlp')
   }
 
   get ffmpegPath(): string {
     return join(this.binDir, this.platform === 'win' ? 'ffmpeg.exe' : 'ffmpeg')
+  }
+
+  get ffprobePath(): string {
+    return join(this.binDir, this.platform === 'win' ? 'ffprobe.exe' : 'ffprobe')
   }
 
   get ffmpegDir(): string {
@@ -83,6 +90,15 @@ export class BinaryManager {
     return existsSync(this.ffmpegPath)
   }
 
+  /**
+   * ffprobe est indispensable : `--ffmpeg-location` désigne un DOSSIER, donc
+   * yt-dlp y épingle ffmpeg ET ffprobe sans repli sur le PATH. Sans lui, le
+   * post-traitement (extraction audio, remux) échoue ou se dégrade en silence.
+   */
+  hasFfprobe(): boolean {
+    return existsSync(this.ffprobePath)
+  }
+
   hasDeno(): boolean {
     return existsSync(this.denoPath)
   }
@@ -101,6 +117,12 @@ export class BinaryManager {
         installed: this.hasFfmpeg(),
         version: ffVer,
         path: this.hasFfmpeg() ? this.ffmpegPath : null
+      },
+      {
+        name: 'ffprobe',
+        installed: this.hasFfprobe(),
+        version: null,
+        path: this.hasFfprobe() ? this.ffprobePath : null
       },
       {
         name: 'deno',
@@ -133,11 +155,14 @@ export class BinaryManager {
     }
   }
 
-  /** Télécharge ce qui manque (yt-dlp + ffmpeg, indispensables). Idempotent. */
+  /** Télécharge ce qui manque (yt-dlp + ffmpeg + ffprobe, indispensables). Idempotent. */
   async ensureAll(onProgress?: (p: EnsureProgress) => void): Promise<void> {
     await mkdir(this.binDir, { recursive: true })
     if (!this.hasYtdlp()) await this.installYtdlp(onProgress)
-    if (!this.hasFfmpeg()) await this.installFfmpeg(onProgress)
+    // Réinstaller aussi quand ffprobe manque : sinon l'installation cassée des
+    // versions précédentes (ffprobe effacé avec le dossier temporaire) ne se
+    // réparerait jamais, ffmpeg étant présent.
+    if (!this.hasFfmpeg() || !this.hasFfprobe()) await this.installFfmpeg(onProgress)
   }
 
   /** Deno est optionnel (résolution nsig YouTube) — échec non fatal. */
@@ -211,11 +236,14 @@ export class BinaryManager {
     await rm(tmpDir, { recursive: true, force: true })
     await extract(zipPath, { dir: tmpDir })
 
-    // L'archive contient <root>/bin/ffmpeg.exe — le remonter dans binDir.
+    // L'archive contient <root>/bin/ffmpeg.exe ET <root>/bin/ffprobe.exe :
+    // remonter LES DEUX avant d'effacer le dossier temporaire.
     const roots = await readdir(tmpDir)
     const root = roots[0]
-    const srcExe = join(tmpDir, root, 'bin', 'ffmpeg.exe')
-    await rename(srcExe, this.ffmpegPath)
+    const srcBin = join(tmpDir, root, 'bin')
+    await rename(join(srcBin, 'ffmpeg.exe'), this.ffmpegPath)
+    await rename(join(srcBin, 'ffprobe.exe'), this.ffprobePath)
+    this.logger?.info('binaires', `ffmpeg + ffprobe installés dans ${this.binDir}`)
 
     await rm(tmpDir, { recursive: true, force: true })
     await rm(zipPath, { force: true })

@@ -2,6 +2,7 @@
  * Contrat IPC partagé entre le process main et le renderer.
  * Source unique de vérité pour les noms de canaux et les types de payload.
  */
+import type { AudioFormat, MediaProfile } from './formats'
 
 /** Canaux invoke (requête → réponse). */
 export const IpcChannels = {
@@ -14,6 +15,7 @@ export const IpcChannels = {
   OPEN_PATH: 'shell:open-path',
   SHOW_IN_FOLDER: 'shell:show-in-folder',
   OPEN_EXTERNAL: 'shell:open-external',
+  OPEN_LOGS: 'shell:open-logs',
 
   // Binaires (yt-dlp / ffmpeg)
   BIN_STATUS: 'bin:status',
@@ -105,7 +107,7 @@ export interface Rect {
 
 /** État d'un binaire géré par l'app. */
 export interface BinaryStatus {
-  name: 'yt-dlp' | 'ffmpeg' | 'deno'
+  name: 'yt-dlp' | 'ffmpeg' | 'ffprobe' | 'deno'
   installed: boolean
   version: string | null
   path: string | null
@@ -135,6 +137,16 @@ export interface SettingsData {
   cookiesFromBrowser: string
   /** Essayer d'autres clients YouTube en cas d'échec (tv, mweb…). */
   youtubeClientFallback: boolean
+  /**
+   * Profil de sortie :
+   * - 'compatible' (défaut) : H.264 + AAC en MP4, audio extrait — importable
+   *   dans Sony Vegas / Audacity ;
+   * - 'max' : flux natifs (AV1/VP9 + Opus), meilleure qualité pour le simple
+   *   visionnage, mais refusés par les logiciels de montage.
+   */
+  mediaProfile: MediaProfile
+  /** Conteneur audio produit en mode compatible (Audacity ne lit pas le m4a sans FFmpeg externe). */
+  audioFormat: AudioFormat
   /** Thème et langue (UI). */
   theme: 'system' | 'light' | 'dark'
   language: string
@@ -153,6 +165,8 @@ export const DEFAULT_SETTINGS: SettingsData = {
   proxy: '',
   cookiesFromBrowser: '',
   youtubeClientFallback: true,
+  mediaProfile: 'compatible',
+  audioFormat: 'mp3',
   theme: 'dark',
   language: 'fr'
 }

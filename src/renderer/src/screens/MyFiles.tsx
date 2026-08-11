@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Play, FolderOpen, Music, Scissors, Trash2, FileVideo, Search, X } from 'lucide-react'
 import { Button } from '@components/ui/button'
+import { realExt } from '@lib/utils'
 import { useDownloads } from '../stores/useDownloads'
 import type { DownloadItem, TrimRequest } from '../../../shared/ipc'
 
@@ -126,7 +127,11 @@ export function MyFiles(): React.JSX.Element {
         </div>
       ) : (
         <div className="mt-6 flex flex-col gap-2">
-          {files.map((item) => (
+          {files.map((item) => {
+            // Le fichier sur disque fait foi : la colonne `ext` peut annoncer un
+            // format que le téléchargement n'a jamais produit.
+            const ext = realExt(item.filePath, item.ext)
+            return (
             <div key={item.id} className="flex items-center gap-3 rounded-lg border border-border bg-card p-3">
               <div className="flex h-12 w-16 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted">
                 {item.thumbnail ? (
@@ -139,7 +144,7 @@ export function MyFiles(): React.JSX.Element {
                 <p className="truncate text-sm font-medium" title={item.title}>
                   {item.title}
                 </p>
-                <p className="text-xs text-muted-foreground">{item.ext.toUpperCase()}</p>
+                <p className="text-xs text-muted-foreground">{ext.toUpperCase()}</p>
               </div>
               <div className="flex items-center gap-1">
                 <Button
@@ -158,7 +163,7 @@ export function MyFiles(): React.JSX.Element {
                 >
                   <FolderOpen className="h-4 w-4" />
                 </Button>
-                {item.ext !== 'mp3' && (
+                {ext !== 'mp3' && (
                   <Button
                     variant="ghost"
                     size="icon"
@@ -186,7 +191,8 @@ export function MyFiles(): React.JSX.Element {
                 </Button>
               </div>
             </div>
-          ))}
+            )
+          })}
         </div>
       )}
 

@@ -58,6 +58,19 @@ export function downloadFile(
             res.pipe(file)
             file.on('finish', () => {
               file.close(() => {
+                // Un flux qui se termine ne veut pas dire « fichier complet » :
+                // une coupure réseau donne un .part tronqué, renommé jusqu'ici en
+                // binaire « installé » (ffmpeg.exe illisible, échecs incompréhensibles).
+                if (total !== null && received !== total) {
+                  rm(partPath, { force: true }).finally(() =>
+                    reject(
+                      new Error(
+                        `Téléchargement incomplet : ${received} octets reçus sur ${total} attendus (${currentUrl})`
+                      )
+                    )
+                  )
+                  return
+                }
                 rename(partPath, destPath).then(resolve).catch(reject)
               })
             })

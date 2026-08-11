@@ -7,7 +7,10 @@ interface BrowserCallbacks {
 }
 
 const MEDIA_EXT = /\.(m3u8|mpd|mp4|webm|m4a|mp3|ogg|flac|wav|mov|mkv)(\?|$)/i
-const MEDIA_CT = /(mpegurl|dash\+xml|^video\/|^audio\/)/i
+/** Manifestes de flux segmentés : c'est eux qu'il faut télécharger, pas leurs segments. */
+const MANIFEST_CT = /(mpegurl|dash\+xml)/i
+/** Média complet vs fragment DASH/HLS : en dessous de ce seuil, c'est un segment. */
+const MIN_MEDIA_BYTES = 2 * 1024 * 1024
 
 /**
  * Navigateur Chromium intégré (WebContentsView) sur une session persistante
@@ -59,8 +62,26 @@ export class BrowserService {
       cb({})
     })
     ses.webRequest.onHeadersReceived({ urls: ['*://*/*'] }, (details, cb) => {
-      const ct = (details.responseHeaders?.['content-type']?.[0] ?? '').toLowerCase()
-      if (MEDIA_CT.test(ct) && !ct.includes('mp2t')) this.report(details.url, ct.split(';')[0])
+      const headers = details.responseHeaders ?? {}
+      // Les noms d'en-têtes ne sont pas normalisés selon les sites.
+      const header = (name: string): string => {
+        const key = Object.keys(headers).find((k) => k.toLowerCase() === name)
+        return key ? (headers[key]?.[0] ?? '') : ''
+      }
+      const ct = header('content-type').toLowerCase()
+
+      if (MANIFEST_CT.test(ct)) {
+        this.report(details.url, ct.split(';')[0])
+      } else if (/^(video|audio)\//.test(ct) && !ct.includes('mp2t')) {
+        // Un flux DASH/HLS émet des centaines de segments audio/webm ou video/mp4 :
+        // les signaler tous noyait le vrai manifeste dans la liste et laissait
+        // l'utilisateur télécharger un fragment isolé de quelques secondes.
+        const partial = details.statusCode === 206 || header('content-range') !== ''
+        const length = Number(header('content-length'))
+        if (!partial && Number.isFinite(length) && length >= MIN_MEDIA_BYTES) {
+          this.report(details.url, ct.split(';')[0])
+        }
+      }
       cb({ responseHeaders: details.responseHeaders })
     })
   }

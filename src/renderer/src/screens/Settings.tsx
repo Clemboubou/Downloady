@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { FolderOpen, RefreshCw, Loader2 } from 'lucide-react'
+import { FolderOpen, RefreshCw, Loader2, FileText } from 'lucide-react'
 import { Button } from '@components/ui/button'
 import { useSettings } from '../stores/useSettings'
 import { LANGUAGES, applyLanguage } from '../lib/i18n'
@@ -92,6 +92,7 @@ export function Settings(): React.JSX.Element {
 
   const ytdlp = bins.find((b) => b.name === 'yt-dlp')
   const ffmpeg = bins.find((b) => b.name === 'ffmpeg')
+  const ffprobe = bins.find((b) => b.name === 'ffprobe')
   const deno = bins.find((b) => b.name === 'deno')
 
   return (
@@ -147,6 +148,36 @@ export function Settings(): React.JSX.Element {
             value={data.filenameTemplate}
             onChange={(e) => set('filenameTemplate', e.target.value)}
           />
+        </Row>
+      </Card>
+
+      <Card title="Format de sortie">
+        <Row
+          label="Profil"
+          hint="« Compatible montage » impose H.264 + AAC (MP4) et réencode l’audio : importable dans Sony Vegas et Audacity."
+        >
+          <select
+            className={selectInput}
+            value={data.mediaProfile}
+            onChange={(e) => set('mediaProfile', e.target.value as SettingsData['mediaProfile'])}
+          >
+            <option value="compatible">Compatible montage (H.264 + AAC)</option>
+            <option value="max">Qualité maximale (AV1/VP9 + Opus)</option>
+          </select>
+        </Row>
+        <Row
+          label="Format audio"
+          hint="Audacity ne lit pas le M4A sans FFmpeg externe — le MP3, si."
+        >
+          <select
+            className={selectInput}
+            disabled={data.mediaProfile === 'max'}
+            value={data.audioFormat}
+            onChange={(e) => set('audioFormat', e.target.value as SettingsData['audioFormat'])}
+          >
+            <option value="mp3">MP3</option>
+            <option value="m4a">M4A (AAC)</option>
+          </select>
         </Row>
       </Card>
 
@@ -226,9 +257,9 @@ export function Settings(): React.JSX.Element {
         </Row>
         <Row
           label="Composants"
-          hint={`yt-dlp ${ytdlp?.version ?? '—'} · ffmpeg ${ffmpeg?.version ?? '—'} · Deno ${
-            deno?.installed ? 'installé' : 'absent'
-          }`}
+          hint={`yt-dlp ${ytdlp?.version ?? '—'} · ffmpeg ${ffmpeg?.version ?? '—'} · ffprobe ${
+            ffprobe?.installed ? 'installé' : 'ABSENT'
+          } · Deno ${deno?.installed ? 'installé' : 'absent'}`}
         >
           <Button variant="outline" size="sm" onClick={updateYtdlp} disabled={updating}>
             {updating ? (
@@ -242,6 +273,17 @@ export function Settings(): React.JSX.Element {
         <Row label="Version de l’application" hint={appUpdate || undefined}>
           <Button variant="outline" size="sm" onClick={checkAppUpdate}>
             <RefreshCw className="h-4 w-4" /> Vérifier
+          </Button>
+        </Row>
+      </Card>
+
+      <Card title="Diagnostic">
+        <Row
+          label="Journaux"
+          hint="Arguments passés à yt-dlp et ffmpeg, avertissements, erreurs et codes de sortie"
+        >
+          <Button variant="outline" size="sm" onClick={() => window.downloady.system.openLogs()}>
+            <FileText className="h-4 w-4" /> Ouvrir les logs
           </Button>
         </Row>
       </Card>

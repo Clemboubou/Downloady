@@ -3,8 +3,10 @@ import { Loader2, FileUp, ListVideo, Download, CheckCircle2, XCircle } from 'luc
 import { Button } from '@components/ui/button'
 import { cn } from '@lib/utils'
 import { useDownloads } from '../stores/useDownloads'
+import { useSettings } from '../stores/useSettings'
 import { useUI } from '../stores/useUI'
 import type { BulkAnalyzeResult, DownloadRequest } from '../../../shared/ipc'
+import { buildAudioSelector, buildVideoSelector, expectedExt } from '../../../shared/formats'
 
 interface Row extends BulkAnalyzeResult {
   selected: boolean
@@ -18,7 +20,11 @@ export function BulkPanel(): React.JSX.Element {
   const [playlistUrl, setPlaylistUrl] = useState('')
   const [expanding, setExpanding] = useState(false)
   const start = useDownloads((s) => s.start)
+  const settings = useSettings((s) => s.data)
   const setScreen = useUI((s) => s.setScreen)
+  // Mêmes règles de codecs que l'écran simple (profil de sortie des Paramètres).
+  const profile = settings?.mediaProfile ?? 'compatible'
+  const audioFormat = settings?.audioFormat ?? 'mp3'
 
   const parseUrls = (): string[] =>
     text
@@ -70,13 +76,14 @@ export function BulkPanel(): React.JSX.Element {
   const addSelected = async (): Promise<void> => {
     for (const r of rows) {
       if (!r.selected || r.status !== 'ok') continue
+      const audio = r.quality === 'audio'
       const req: DownloadRequest = {
         url: r.url,
         title: r.title ?? r.url,
         thumbnail: r.thumbnail,
-        formatSelector: r.quality === 'audio' ? 'bestaudio/best' : 'bestvideo+bestaudio/best',
-        ext: r.quality === 'audio' ? 'm4a' : 'mp4',
-        actionType: r.quality === 'audio' ? 'audio' : 'video',
+        formatSelector: audio ? buildAudioSelector(profile) : buildVideoSelector(profile),
+        ext: expectedExt(audio ? 'audio' : 'video', profile, audioFormat),
+        actionType: audio ? 'audio' : 'video',
         subtitleLang: null
       }
       await start(req)

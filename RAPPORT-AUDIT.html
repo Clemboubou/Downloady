@@ -1,0 +1,452 @@
+<meta charset="utf-8">
+<title>Downloady — Audit de la sortie média</title>
+<style>
+  :root {
+    --fond: #ffffff; --fond2: #f6f7f9; --texte: #1a1d21; --texte2: #5a6270;
+    --bord: #e2e5ea; --rouge: #c92a2a; --rouge-f: #fff5f5; --rouge-b: #ffc9c9;
+    --jaune: #a17700; --jaune-f: #fff9db; --jaune-b: #ffe8a1;
+    --vert: #2b7a3d; --vert-f: #f2fbf4; --vert-b: #b7e4c2;
+    --bleu: #1a5fb4; --code: #f1f3f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --fond: #16181c; --fond2: #1e2126; --texte: #e8eaed; --texte2: #a0a8b4;
+      --bord: #2e333b; --rouge: #ff8787; --rouge-f: #2a1618; --rouge-b: #5c2a2a;
+      --jaune: #ffd43b; --jaune-f: #2a2414; --jaune-b: #5c4a1a;
+      --vert: #8ce99a; --vert-f: #16241a; --vert-b: #2a5c35;
+      --bleu: #74a9f0; --code: #22262c;
+    }
+  }
+  :root[data-theme="dark"] {
+    --fond: #16181c; --fond2: #1e2126; --texte: #e8eaed; --texte2: #a0a8b4;
+    --bord: #2e333b; --rouge: #ff8787; --rouge-f: #2a1618; --rouge-b: #5c2a2a;
+    --jaune: #ffd43b; --jaune-f: #2a2414; --jaune-b: #5c4a1a;
+    --vert: #8ce99a; --vert-f: #16241a; --vert-b: #2a5c35;
+    --bleu: #74a9f0; --code: #22262c;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2rem 1.25rem 5rem; background: var(--fond); color: var(--texte);
+    font: 16px/1.65 -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 60rem; margin: 0 auto; }
+  h1 { font-size: 1.9rem; line-height: 1.2; margin: 0 0 .3rem; }
+  h2 { font-size: 1.35rem; margin: 3rem 0 1rem; padding-bottom: .4rem; border-bottom: 2px solid var(--bord); }
+  h3 { font-size: 1.05rem; margin: 2rem 0 .6rem; }
+  .sous { color: var(--texte2); margin: 0 0 2rem; }
+  code, .mono { font-family: "Cascadia Code", Consolas, monospace; font-size: .875em; }
+  code { background: var(--code); padding: .12em .38em; border-radius: 4px; }
+  pre { background: var(--code); padding: .9rem 1rem; border-radius: 8px; overflow-x: auto; margin: .8rem 0; }
+  pre code { background: none; padding: 0; }
+
+  .verdict { background: var(--fond2); border: 1px solid var(--bord); border-left: 5px solid var(--rouge);
+             border-radius: 8px; padding: 1.1rem 1.3rem; margin: 1.5rem 0; }
+  .verdict p { margin: .5rem 0; }
+  .verdict p:first-child { margin-top: 0; }
+
+  .tableau { overflow-x: auto; margin: 1rem 0; }
+  table { border-collapse: collapse; width: 100%; font-size: .9rem; }
+  th, td { text-align: left; padding: .5rem .7rem; border-bottom: 1px solid var(--bord); }
+  th { background: var(--fond2); font-weight: 600; white-space: nowrap; }
+  td.ok { color: var(--vert); font-weight: 600; }
+  td.ko { color: var(--rouge); font-weight: 600; }
+
+  .f { border: 1px solid var(--bord); border-radius: 8px; margin: .9rem 0; overflow: hidden; }
+  .f > summary { padding: .75rem 1rem; cursor: pointer; display: flex; gap: .7rem;
+                 align-items: baseline; flex-wrap: wrap; font-weight: 600; }
+  .f > summary::marker { color: var(--texte2); }
+  .f .corps { padding: 0 1rem 1rem; border-top: 1px solid var(--bord); }
+  .f .corps p { margin: .8rem 0; }
+  .f .loc { font-family: "Cascadia Code", Consolas, monospace; font-size: .78rem;
+            color: var(--texte2); font-weight: 400; }
+  .r { background: var(--rouge-f); border-color: var(--rouge-b); }
+  .j { background: var(--jaune-f); border-color: var(--jaune-b); }
+  .v { background: var(--vert-f); border-color: var(--vert-b); }
+  .r .corps, .j .corps, .v .corps { background: var(--fond); }
+
+  .p { display: inline-block; font-size: .7rem; font-weight: 700; letter-spacing: .04em;
+       padding: .12rem .5rem; border-radius: 99px; text-transform: uppercase; white-space: nowrap; }
+  .p-r { background: var(--rouge); color: #fff; }
+  .p-j { background: var(--jaune); color: #fff; }
+  .p-v { background: var(--vert); color: #fff; }
+  .p-cause { background: transparent; border: 1px solid var(--rouge); color: var(--rouge); }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) .p-r, :root:not([data-theme="light"]) .p-j,
+    :root:not([data-theme="light"]) .p-v { color: #16181c; }
+  }
+  :root[data-theme="dark"] .p-r, :root[data-theme="dark"] .p-j, :root[data-theme="dark"] .p-v { color: #16181c; }
+
+  .fix { background: var(--fond2); border-left: 3px solid var(--bleu); padding: .6rem .9rem;
+         border-radius: 0 6px 6px 0; margin: .8rem 0 0; }
+  .fix strong { color: var(--bleu); }
+  .legende { display: flex; gap: 1.5rem; flex-wrap: wrap; margin: 1rem 0 2rem;
+             padding: 1rem; background: var(--fond2); border-radius: 8px; font-size: .875rem; }
+  .legende div { flex: 1 1 14rem; }
+  ol.plan > li { margin: .7rem 0; }
+  .note { color: var(--texte2); font-size: .9rem; font-style: italic; }
+</style>
+
+<main>
+
+<h1>Downloady — audit de la sortie média</h1>
+<p class="sous">11 août 2026 · Déclencheur : fichiers refusés à l'import par Audacity et Sony Vegas · 10 agents d'analyse + 4 niveaux de tests exécutés</p>
+
+<div class="verdict">
+<p><strong>Le fichier n'est pas corrompu.</strong> Le <code>.webm</code> d'Aznavour a un conteneur Matroska valide et contient une piste Opus lisible de 2 min 21 s. VLC la lit sans problème.</p>
+<p><strong>Le problème est le format choisi, pas le fichier écrit.</strong> Downloady demande à yt-dlp « la meilleure qualité » sans jamais contraindre les codecs. YouTube répond par ce qu'il a de mieux : <strong>AV1 ou VP9</strong> pour la vidéo, <strong>Opus</strong> pour l'audio. Ni Vegas ni Audacity ne décodent ces trois codecs nativement — quelle que soit l'extension du fichier.</p>
+<p>C'est pour cela qu'un fichier nommé <code>.mp4</code> peut être refusé : le conteneur est bien du MP4, mais son contenu ne l'est pas.</p>
+</div>
+
+<h2>Les preuves</h2>
+
+<h3>Ce que contiennent réellement tes fichiers</h3>
+<p>Les 10 fichiers de <code>C:\Users\Cleme\Downloads\Downloady</code>, passés au ffmpeg de l'app :</p>
+<div class="tableau">
+<table>
+<thead><tr><th>Fichier</th><th>Extension</th><th>Vidéo</th><th>Audio</th><th>Vegas / Audacity</th></tr></thead>
+<tbody>
+<tr><td>Charles Aznavour — Hier Encore</td><td>.webm</td><td>—</td><td>opus</td><td class="ko">Refusé</td></tr>
+<tr><td>Odysseus — Ludwig Göransson</td><td>.webm</td><td>—</td><td>opus</td><td class="ko">Refusé</td></tr>
+<tr><td>Kylian Dictator</td><td>.mp4</td><td>av1</td><td>opus</td><td class="ko">Refusé</td></tr>
+<tr><td>Kameto / KC vs T1</td><td>.mp4</td><td>av1</td><td>opus</td><td class="ko">Refusé</td></tr>
+<tr><td>Mbappé — journaliste</td><td>.mp4</td><td>av1</td><td>opus</td><td class="ko">Refusé</td></tr>
+<tr><td>XQC meme template</td><td>.mp4</td><td>av1</td><td>opus</td><td class="ko">Refusé</td></tr>
+<tr><td>Sound Effect No Copyright</td><td>.mp4</td><td>vp9</td><td>opus</td><td class="ko">Refusé</td></tr>
+<tr><td>Big Buck Bunny (×2)</td><td>.mp4</td><td>av1</td><td>aac</td><td class="ko">Refusé</td></tr>
+<tr><td>The New Vimeo Player</td><td>.mp4</td><td>h264</td><td>aac</td><td class="ok">Accepté</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">Le seul fichier exploitable vient de Vimeo — parce que Vimeo ne sert que du H.264/AAC. Sur YouTube, l'app n'a jamais produit un seul fichier importable.</p>
+
+<h3>Ce que yt-dlp choisit quand on le laisse décider</h3>
+<p>Interrogé en simulation avec les sélecteurs exacts codés dans l'app :</p>
+<pre><code>Home.tsx:24  bestvideo+bestaudio/best                   →  401+258  av01 + aac   (mp4)
+Home.tsx:43  bestvideo[height&lt;=1080]+bestaudio/best     →  399+258  av01 + aac   (mp4)
+Home.tsx:53  bestaudio/best        (Big Buck Bunny)     →  258      aac          (m4a)
+Home.tsx:53  bestaudio/best        (Aznavour)           →  251      opus         (webm)
+
+Sélecteur corrigé, à titre de validation :
+bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/…            →  299+258  avc1 + aac   (mp4)</code></pre>
+<p>Les deux dernières lignes du premier bloc sont le point clé : <strong>la même option « Audio seul » produit du m4a ou du WebM/Opus selon la vidéo</strong>. Big Buck Bunny propose une piste AAC 5.1 à 384 kb/s qui bat l'Opus au classement ; l'immense majorité des vidéos n'en propose pas, et c'est l'Opus qui gagne. Le format de sortie n'est donc pas seulement mauvais, il est <strong>imprévisible</strong>.</p>
+
+<h3>Résultats des tests</h3>
+<div class="tableau">
+<table>
+<thead><tr><th>Niveau</th><th>Ce qu'il vérifie</th><th>Réussis</th><th>Échoués</th></tr></thead>
+<tbody>
+<tr><td>Unitaires</td><td>Arguments construits, validation d'URL, parsing de progression</td><td class="ok">11</td><td class="ko">8</td></tr>
+<tr><td>Intégration</td><td>Réponses réelles de yt-dlp et ffmpeg</td><td class="ok">7</td><td class="ko">5</td></tr>
+<tr><td>Bout en bout</td><td>Parcours complet : analyse → téléchargement → ouverture</td><td class="ok">8</td><td class="ko">1</td></tr>
+<tr><td>Système</td><td>Binaires installés, base de données, fichiers livrés, compilation</td><td class="ok">8</td><td class="ko">4</td></tr>
+<tr><th>Total</th><th></th><th class="ok">34</th><th class="ko">18</th></tr>
+</tbody>
+</table>
+</div>
+<p class="note">Les tests décrivent le comportement attendu d'une application correcte : chaque échec est un bug documenté, et redeviendra vert une fois corrigé. Suite dans <code>tests/</code>, journaux dans <code>tests/logs/</code>.</p>
+
+<h2>Findings</h2>
+
+<div class="legende">
+  <div><span class="p p-r">Rouge</span> — Bug certain, démontré. <span class="p p-cause">cause</span> marque ceux qui expliquent directement ton symptôme.</div>
+  <div><span class="p p-j">Jaune</span> — Problème réel mais dont l'impact dépend du contexte, ou piste non confirmée.</div>
+  <div><span class="p p-v">Vert</span> — Sans lien avec ce bug, mais à corriger avant que ça ne se propage.</div>
+</div>
+
+<h3>🔴 Rouge — 10 findings</h3>
+
+<details class="f r" open>
+<summary><span class="p p-r">R1</span><span class="p p-cause">cause</span> Le mode « Audio seul » ne convertit jamais rien <span class="loc">DownloadQueue.ts:156 · Home.tsx:53</span></summary>
+<div class="corps">
+<p>Le code décide du conteneur ainsi :</p>
+<pre><code>const mergeFormat = item.actionType === 'video' ? 'mp4' : undefined</code></pre>
+<p>Pour <code>actionType: 'audio'</code>, rien n'est passé. Une recherche exhaustive sur <code>src/</code> ne trouve <strong>aucune occurrence</strong> de <code>-x</code>, <code>--extract-audio</code>, <code>--audio-format</code> ou <code>--remux-video</code>. Le flux natif de YouTube est écrit tel quel sur le disque. Ce n'est pas un échec silencieux : c'est le comportement nominal du code actuel.</p>
+<div class="fix"><strong>Correctif —</strong> pour <code>actionType === 'audio'</code>, passer <code>-x --audio-format m4a --audio-quality 0</code> (ou <code>mp3</code> selon ton usage), et contraindre le sélecteur à <code>bestaudio[ext=m4a]/bestaudio</code>.</div>
+</div>
+</details>
+
+<details class="f r" open>
+<summary><span class="p p-r">R2</span><span class="p p-cause">cause</span> Le mode vidéo force le conteneur MP4 mais pas les codecs <span class="loc">Home.tsx:24,43</span></summary>
+<div class="corps">
+<p><code>--merge-output-format mp4</code> est bien envoyé, mais il ne fait que <em>ranger</em> les flux dans un MP4 — il ne les transcode pas. Avec <code>bestvideo+bestaudio/best</code>, yt-dlp choisit de l'AV1 ou du VP9 et de l'Opus, et les met dans un <code>.mp4</code>. C'est un MP4 techniquement valide que Vegas refuse d'ouvrir. Six de tes fichiers sont dans ce cas.</p>
+<div class="fix"><strong>Correctif —</strong> <code>bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/best[vcodec^=avc1]/bestvideo+bestaudio/best</code>. Vérifié en test : produit bien du avc1 + aac.</div>
+</div>
+</details>
+
+<details class="f r">
+<summary><span class="p p-r">R3</span><span class="p p-cause">cause</span> ffprobe est téléchargé puis effacé <span class="loc">BinaryManager.ts:214-220 · YtDlp.ts:68</span></summary>
+<div class="corps">
+<p>L'archive ffmpeg (BtbN) contient <code>bin/ffmpeg.exe</code>, <code>bin/ffprobe.exe</code> et <code>bin/ffplay.exe</code>. Le code ne récupère que le premier, puis <code>rm(tmpDir, {recursive: true})</code> supprime ffprobe qui était déjà extrait sur le disque. Vérifié : le dossier <code>AppData\Roaming\downloady\bin</code> contient yt-dlp, ffmpeg et deno — pas ffprobe.</p>
+<p>Aggravant : <code>--ffmpeg-location</code> reçoit un <strong>dossier</strong>. Dans ce cas yt-dlp y épingle tous ses exécutables (ffmpeg <em>et</em> ffprobe) et cesse de chercher dans le PATH. Sans ffprobe, plusieurs post-traitements sont hors service — et aucun correctif propre n'est possible tant qu'il manque.</p>
+<p class="note">Second effet : les gardes de <code>ensureAll</code> (<code>if (!this.hasFfmpeg())</code>) font qu'une installation existante ne se réparera jamais d'elle-même après patch.</p>
+<div class="fix"><strong>Correctif —</strong> extraire aussi <code>ffprobe.exe</code>, ajouter un <code>hasFfprobe()</code> et conditionner la réinstallation à sa présence.</div>
+</div>
+</details>
+
+<details class="f r">
+<summary><span class="p p-r">R4</span><span class="p p-cause">cause</span> L'échec est totalement silencieux <span class="loc">YtDlp.ts:310, 381 · DownloadQueue.ts:195</span></summary>
+<div class="corps">
+<p>Trois mécanismes se cumulent pour que tu ne sois jamais prévenu :</p>
+<p>1. <code>--no-warnings</code> est passé au téléchargement — il supprime précisément les messages qui diagnostiqueraient le problème (« ffprobe not found », « Requested formats are incompatible »).<br>
+2. <code>stderrTail</code> est bien capturé, mais uniquement <em>lu</em> dans la branche d'erreur : quand yt-dlp sort en code 0, il est jeté.<br>
+3. <code>setCompleted()</code> ne vérifie ni l'existence du fichier, ni sa taille, ni son extension, ni ses codecs.</p>
+<p>Un yt-dlp qui saute une conversion sort en code 0. L'app conclut donc au succès.</p>
+<div class="fix"><strong>Correctif —</strong> retirer <code>--no-warnings</code> du chemin de téléchargement, scanner <code>stderr</code> pour les <code>WARNING:</code> même en code 0, et valider le fichier produit avant de le marquer terminé.</div>
+</div>
+</details>
+
+<details class="f r">
+<summary><span class="p p-r">R5</span> L'extension affichée est une supposition, jamais le format réel <span class="loc">Home.tsx:54 · DownloadsDB.ts:129 · Downloads.tsx:93</span></summary>
+<div class="corps">
+<p><code>ext: 'm4a'</code> est écrit en base <strong>avant</strong> le téléchargement, puis jamais réconcilié : <code>setCompleted</code> met à jour <code>filePath</code> mais pas <code>ext</code>. L'interface affiche donc le badge « M4A » devant un fichier <code>.webm</code>. Vérifié dans ta base : 1 ligne sur 4 annonce un format différent du fichier livré.</p>
+<p>Ce n'est pas qu'un problème d'affichage : <code>MyFiles.tsx:161</code> se sert de ce champ pour décider d'afficher le bouton « Convertir en MP3 » — la seule porte de sortie dont tu disposes.</p>
+<div class="fix"><strong>Correctif —</strong> dériver <code>ext</code> de <code>extname(finalPath)</code> dans <code>setCompleted</code>, et baser les conditions de l'UI sur le chemin réel.</div>
+</div>
+</details>
+
+<details class="f r">
+<summary><span class="p p-r">R6</span> L'encodage des chemins est faux au-delà des accents courants <span class="loc">YtDlp.ts:359</span></summary>
+<div class="corps">
+<p>Le commit <code>a248f95</code> avait bien identifié le problème (Windows n'écrit pas en UTF-8) mais a choisi <code>latin1</code>, alors que yt-dlp émet en <strong>cp1252</strong>. Les deux ne coïncident que sur la plage 0xA0–0xFF, d'où « ça marche avec é à ü » — mon test E2E le confirme — et « ça casse » avec l'apostrophe typographique <code>’</code>, le tiret <code>–</code> et le <code>€</code>, très fréquents dans les titres YouTube.</p>
+<p>Pire : faute de <code>--encoding utf-8</code>, yt-dlp encode sa sortie avec <code>errors='ignore'</code> — les emojis et les guillemets pleine largeur sont <strong>supprimés à la source</strong>. Aucun décodage côté Node ne peut les récupérer. Tu as justement un fichier dont le nom contient 💥😬 et ＂.</p>
+<div class="fix"><strong>Correctif —</strong> ajouter <code>--encoding utf-8</code> aux arguments yt-dlp et décoder en <code>utf8</code> partout (stdout, stderr, analyse). Traiter l'encodage dans un lanceur de processus commun plutôt qu'au cas par cas.</div>
+</div>
+</details>
+
+<details class="f r">
+<summary><span class="p p-r">R7</span> La découpe ne peut jamais réparer un fichier <span class="loc">MediaEditor.ts:76 · FFmpeg.ts:80</span></summary>
+<div class="corps">
+<p>La sortie réutilise l'extension source (<code>${p.name}_decoupe${p.ext}</code>) et la branche rapide fait <code>-c copy</code>. Un WebM/Opus découpé ressort donc en WebM/Opus. Vérifié en test : entrée Opus → sortie Opus, code 0.</p>
+<div class="fix"><strong>Correctif —</strong> permettre un conteneur cible explicite pour la découpe au lieu d'hériter de l'extension d'entrée.</div>
+</div>
+</details>
+
+<details class="f r">
+<summary><span class="p p-r">R8</span> Les médias captés par le navigateur intégré subissent le même sort <span class="loc">index.ts:182-184</span></summary>
+<div class="corps">
+<p>Le handler fabrique la requête en dur : <code>formatSelector: 'best'</code>, <code>ext: 'mp4'</code>, <code>actionType: 'progressive'</code>, en ignorant le type réellement détecté. Or <code>'progressive'</code> ne déclenche pas <code>mergeFormat</code> (voir R1) : aucun conteneur n'est imposé, et l'étiquette « MP4 » est un pur affichage.</p>
+<div class="fix"><strong>Correctif —</strong> dériver format et extension du <code>DetectedMedia.type</code> et passer par le même chemin que l'UI.</div>
+</div>
+</details>
+
+<details class="f r">
+<summary><span class="p p-r">R9</span> Chaque fragment DASH/HLS est présenté comme un média téléchargeable <span class="loc">BrowserService.ts:61-65</span></summary>
+<div class="corps">
+<p>Le filtre <code>/(mpegurl|dash\+xml|^video\/|^audio\/)/i</code> est appliqué au <code>content-type</code> de toutes les réponses, et seul <code>mp2t</code> est exclu. Les segments DASH (<code>audio/webm</code>, <code>video/mp4</code>) passent donc tous. Tu peux cliquer « Télécharger » sur un <strong>fragment isolé</strong> de quelques secondes — et le vrai manifeste est chassé de la liste, plafonnée à 30 entrées.</p>
+<div class="fix"><strong>Correctif —</strong> ne signaler que les manifestes (<code>mpegurl</code>, <code>dash+xml</code>) et les réponses sans en-tête <code>Range</code> avec un <code>content-length</code> significatif.</div>
+</div>
+</details>
+
+<details class="f r">
+<summary><span class="p p-r">R10</span> Un binaire tronqué est considéré comme installé <span class="loc">httpDownload.ts:45-63</span></summary>
+<div class="corps">
+<p><code>total</code> (le <code>content-length</code>) est lu, <code>received</code> est incrémenté — mais les deux ne sont jamais comparés. Le <code>rename(partPath, destPath)</code> se déclenche dès la fin du flux. Une coupure réseau pendant les 144 Mo de ffmpeg produit un <code>.exe</code> tronqué que <code>existsSync</code> déclare installé, et qui ne sera jamais retéléchargé.</p>
+<div class="fix"><strong>Correctif —</strong> rejeter si <code>total !== null &amp;&amp; received !== total</code> avant le rename, et vérifier un checksum.</div>
+</div>
+</details>
+
+<h3>🟡 Jaune — 12 findings</h3>
+
+<details class="f j">
+<summary><span class="p p-j">J1</span> Un chemin final vide est accepté comme un succès <span class="loc">DownloadQueue.ts:195-200</span></summary>
+<div class="corps">
+<p><code>setCompleted(item.id, finalPath ?? '')</code> : si la ligne <code>DLFILE</code> n'a pas été émise, la tâche passe « terminé » avec un chemin vide. Le bouton Ouvrir devient un no-op muet.</p>
+<div class="fix"><strong>Correctif —</strong> router vers <code>handleError</code> si <code>finalPath</code> est nul ou absent du disque.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J2</span> Aucun réglage de format n'existe <span class="loc">shared/ipc.ts:143-158</span></summary>
+<div class="corps">
+<p><code>DEFAULT_SETTINGS</code> ne contient aucune clé de format ou de conteneur. Le format de sortie est entièrement décidé par yt-dlp, sans que tu puisses l'influencer. Ce n'est pas un réglage mal stocké : c'est un réglage inexistant.</p>
+<div class="fix"><strong>Correctif —</strong> ajouter <code>audioFormat</code> et <code>videoContainer</code> aux réglages, avec « compatible montage » en valeur par défaut.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J3</span> Le fondu de la découpe dégrade le son à 64 kb/s <span class="loc">FFmpeg.ts:63-77</span></summary>
+<div class="corps">
+<p>La branche « fondu » réencode sans <code>-b:a</code>. Vérifié en test : ffmpeg répond <code>[libopus] No bit rate set. Defaulting to 64000 bps</code>. Un fichier à 160 kb/s tombe à 64 à chaque découpe, silencieusement.</p>
+<div class="fix"><strong>Correctif —</strong> ajouter <code>-b:a 192k</code>, ou reprendre le débit de la source.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J4</span> Un filtre vidéo est appliqué aux fichiers sans image <span class="loc">FFmpeg.ts:77</span></summary>
+<div class="corps">
+<p><code>-vf</code> est poussé inconditionnellement, y compris sur un WebM audio-seul. ffmpeg l'ignore sans broncher, donc ça ne casse rien — mais ça révèle que l'app décide à l'aveugle, faute de pouvoir sonder le fichier (voir R3).</p>
+<div class="fix"><strong>Correctif —</strong> sonder le média (ffprobe) et ne pousser <code>-vf</code> que s'il y a une piste vidéo.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J5</span> Pas de migration de schéma réelle <span class="loc">DownloadsDB.ts:24-49</span></summary>
+<div class="corps">
+<p><code>PRAGMA user_version</code> est écrit mais jamais lu. <code>migrate()</code> ne fait que <code>CREATE TABLE IF NOT EXISTS</code>. Le jour où tu ajoutes une colonne — et les correctifs R5 en demandent une — les bases existantes ne l'auront pas, et <code>insert()</code> échouera en <code>SQLITE_ERROR</code>.</p>
+<p class="note">À traiter <strong>avant</strong> d'appliquer R5, sinon tu casses ta propre base.</p>
+<div class="fix"><strong>Correctif —</strong> lire <code>user_version</code> et appliquer une chaîne d'<code>ALTER TABLE</code> versionnée.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J6</span> La réconciliation au démarrage relance des lignes qui ne sont pas des téléchargements <span class="loc">DownloadsDB.ts:52-59</span></summary>
+<div class="corps">
+<p>Les lignes en <code>processing</code> repassent en <code>pending</code> — y compris celles créées par l'éditeur média (conversion, découpe), qui ont un <code>formatSelector</code> vide. La file les relancera dans yt-dlp avec <code>-f ''</code>.</p>
+<div class="fix"><strong>Correctif —</strong> filtrer sur <code>actionType</code> et marquer les lignes d'édition en erreur.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J7</span> Aucun nettoyage des fichiers temporaires à l'annulation <span class="loc">DownloadQueue.ts:84-131</span></summary>
+<div class="corps">
+<p><code>cancel()</code> supprime la ligne en base sans aucun <code>unlink</code>, et le process est tué en <code>SIGKILL</code> — yt-dlp n'a donc pas l'occasion de nettoyer. Les <code>.part</code>, <code>.ytdl</code> et fragments <code>.fXXX</code> restent définitivement sur le disque.</p>
+<div class="fix"><strong>Correctif —</strong> supprimer les temporaires après la mort effective du processus.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J8</span> La barre de progression repart à zéro entre les flux <span class="loc">DownloadQueue.ts:176-179</span></summary>
+<div class="corps">
+<p>Le pourcentage est recalculé par flux : en mode fusion, la barre fait deux fois le trajet. Le repli en cas de taille inconnue référence le snapshot de création de l'item (toujours 0), donc un flux sans <code>total_bytes</code> reste bloqué à 0 %. Le statut « traitement » clignote également, car yt-dlp émet <code>finished</code> à la fin de chaque flux.</p>
+<div class="fix"><strong>Correctif —</strong> mémoriser le dernier pourcentage par job et pondérer sur le nombre de flux attendus.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J9</span> Le filtre de domaine des cookies laisse fuiter vers des sites voisins <span class="loc">CookieBridge.ts:41</span></summary>
+<div class="corps">
+<p><code>dom.endsWith(host)</code> renvoie vrai pour un cookie de domaine <code>evil-youtube.com</code> quand <code>host</code> vaut <code>youtube.com</code>. Ces cookies partent ensuite à yt-dlp, puis au serveur distant. Les fichiers de cookies ne sont par ailleurs purgés qu'à l'arrêt propre de l'app — jamais après un crash.</p>
+<div class="fix"><strong>Correctif —</strong> <code>host === dom || host.endsWith('.' + dom)</code>, écriture en <code>0o600</code>, suppression dès la fin du job.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J10</span> Limite des 260 caractères de Windows non gérée <span class="loc">shared/ipc.ts:147</span></summary>
+<div class="corps">
+<p>Le template borne le titre à 200 <em>octets</em> ; avec le dossier par défaut on frôle déjà 253 caractères, et tout dossier plus profond dépasse. Node sait lire ces fichiers, mais <code>shell.openPath</code> et <code>showItemInFolder</code> (qui passent par ShellExecute) échouent.</p>
+<div class="fix"><strong>Correctif —</strong> <code>--trim-filenames</code> calculé depuis la longueur du dossier de sortie.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J11</span> Écrasement silencieux des sorties de conversion <span class="loc">MediaEditor.ts:55,76</span></summary>
+<div class="corps">
+<p>Les noms de sortie sont déterministes et ffmpeg est lancé avec <code>-y</code> : convertir deux fois écrase sans prévenir. Et si la source est déjà un <code>.mp3</code>, entrée et sortie deviennent identiques — ffmpeg refuse avec un message cryptique.</p>
+<div class="fix"><strong>Correctif —</strong> suffixer <code>(1)</code>, <code>(2)</code>… si la cible existe, écrire dans un <code>.part</code> puis renommer.</div>
+</div>
+</details>
+
+<details class="f j">
+<summary><span class="p p-j">J12</span> Les erreurs remontées par l'IPC n'atteignent jamais l'écran <span class="loc">useDownloads.ts:60-80 · MyFiles.tsx:19,166 · Home.tsx:96</span></summary>
+<div class="corps">
+<p><code>pause</code>, <code>resume</code>, <code>cancel</code>, <code>retry</code>, <code>trim</code>, <code>convertToMp3</code> sont appelés sans <code>await</code> ni <code>.catch()</code>. Une exception du processus principal devient une <em>unhandled rejection</em> silencieuse : tu cliques, rien ne se passe. À l'analyse, le message réel est même remplacé par un texte générique.</p>
+<div class="fix"><strong>Correctif —</strong> un <code>.catch()</code> centralisé qui remonte le message dans l'interface.</div>
+</div>
+</details>
+
+<h3>🟢 Vert — 9 findings</h3>
+
+<details class="f v">
+<summary><span class="p p-v">V1</span> Aucun journal persistant dans toute l'application <span class="loc">tout src/</span></summary>
+<div class="corps">
+<p>Zéro <code>console.*</code>, aucun logger, aucun <code>uncaughtException</code>. Les fichiers <code>boot-out.txt</code> / <code>boot-err.txt</code> à la racine ne sont que des redirections shell de développement, référencées par aucun code. C'est ce qui a rendu ce diagnostic long : il n'y avait rien à lire.</p>
+<div class="fix"><strong>Correctif —</strong> un logger fichier dans <code>userData/logs</code> (arguments des processus, stderr complet, code de sortie) et un bouton « Ouvrir les logs » dans les réglages. À faire <strong>en premier</strong> : ça rendra tous les autres correctifs vérifiables.</div>
+</div>
+</details>
+
+<details class="f v">
+<summary><span class="p p-v">V2</span> Chemins et binaires non validés côté processus principal <span class="loc">index.ts:103-104,125</span></summary>
+<div class="corps">
+<p><code>shell.openPath</code> accepte une chaîne libre venue du renderer — contrairement à <code>openExternal</code> qui, lui, valide. Et <code>SETTINGS_SET</code> accepte un <code>Partial&lt;SettingsData&gt;</code> sans liste blanche : <code>downloadDir</code> et <code>filenameTemplate</code> finissent concaténés dans le <code>-o</code> de yt-dlp, <code>proxy</code> part en argument de processus.</p>
+<div class="fix"><strong>Correctif —</strong> n'autoriser que des chemins présents en base, valider les réglages clé par clé.</div>
+</div>
+</details>
+
+<details class="f v">
+<summary><span class="p p-v">V3</span> <code>sandbox: false</code> sur la fenêtre principale <span class="loc">index.ts:70</span></summary>
+<div class="corps">
+<p>Le reste est correct (<code>contextIsolation: true</code>, <code>webSecurity: true</code>, pas de <code>nodeIntegration</code>), mais le preload garde Node complet alors qu'il n'utilise que <code>contextBridge</code> et <code>ipcRenderer</code>.</p>
+<div class="fix"><strong>Correctif —</strong> passer <code>sandbox: true</code> et supprimer la branche de repli non isolée du preload.</div>
+</div>
+</details>
+
+<details class="f v">
+<summary><span class="p p-v">V4</span> Pas de gestionnaire de permissions ni de <code>window.open</code> sur le navigateur intégré <span class="loc">BrowserService.ts:30-55</span></summary>
+<div class="corps">
+<p>Sans <code>setPermissionRequestHandler</code>, Electron accorde par défaut la plupart des demandes : micro, caméra, géolocalisation, notifications — sur une session <code>persist:</code>. Et sans <code>setWindowOpenHandler</code>, un <code>target=_blank</code> ouvre une vraie fenêtre Electron non contrôlée.</p>
+<div class="fix"><strong>Correctif —</strong> refuser toutes les permissions par défaut, rediriger <code>window.open</code> vers la navigation interne.</div>
+</div>
+</details>
+
+<details class="f v">
+<summary><span class="p p-v">V5</span> Vues et écouteurs jamais libérés <span class="loc">BrowserService.ts:27-66</span></summary>
+<div class="corps">
+<p><code>ensureView</code> remplace la vue sans détruire l'ancienne, les hooks <code>webRequest</code> ne sont jamais retirés, et l'ensemble <code>seen</code> n'est vidé que sur <code>did-navigate</code> — jamais sur <code>did-navigate-in-page</code>. Sur une application monopage comme YouTube, combiné à R9, il grossit sans limite.</p>
+<div class="fix"><strong>Correctif —</strong> une méthode <code>destroy()</code> appelée à la fermeture de la fenêtre, et borner <code>seen</code>.</div>
+</div>
+</details>
+
+<details class="f v">
+<summary><span class="p p-v">V6</span> Écriture non atomique des réglages <span class="loc">Settings.ts:40-46</span></summary>
+<div class="corps">
+<p><code>writeFileSync</code> en place, avec un <code>catch {}</code> muet. Un crash en pleine écriture laisse un JSON tronqué, que <code>load()</code> avale en retournant les valeurs par défaut — et le premier <code>set()</code> suivant écrase définitivement tes réglages, sans un mot.</p>
+<div class="fix"><strong>Correctif —</strong> écrire dans un <code>.tmp</code> puis renommer ; sur JSON invalide, renommer en <code>.corrupt</code> et journaliser.</div>
+</div>
+</details>
+
+<details class="f v">
+<summary><span class="p p-v">V7</span> La barre d'adresse s'écrase pendant la frappe <span class="loc">Browser.tsx:40-58</span></summary>
+<div class="corps">
+<p>Le <code>useEffect</code> a <code>[]</code> en dépendances : le callback capture <code>editing</code> à sa valeur initiale <code>false</code>, donc <code>if (!editing) setAddress(...)</code> est toujours vrai et écrase ta saisie à chaque événement de navigation.</p>
+<div class="fix"><strong>Correctif —</strong> stocker <code>editing</code> dans un <code>useRef</code>.</div>
+</div>
+</details>
+
+<details class="f v">
+<summary><span class="p p-v">V8</span> Faux positif « mise à jour disponible » <span class="loc">Updater.ts:44-47</span></summary>
+<div class="corps">
+<p><code>checkForUpdates()</code> renvoie un <code>updateInfo</code> peuplé même quand la version installée est à jour : la branche « disponible » est donc prise à tort, jusqu'à ce que l'événement <code>update-not-available</code> corrige l'état.</p>
+<div class="fix"><strong>Correctif —</strong> comparer <code>updateInfo.version</code> à <code>app.getVersion()</code>.</div>
+</div>
+</details>
+
+<details class="f v">
+<summary><span class="p p-v">V9</span> Le projet n'a ni script <code>test</code> ni intégration continue <span class="loc">package.json</span></summary>
+<div class="corps">
+<p>Aucun script <code>test</code> déclaré. La suite que je viens d'écrire ne sera jamais lancée automatiquement, et rien n'empêchera ces bugs de revenir.</p>
+<div class="fix"><strong>Correctif —</strong> <code>"test": "node tests/run-all.mjs"</code> dans <code>package.json</code>.</div>
+</div>
+</details>
+
+<h2>Ce qui est sain</h2>
+<p>Vérifié et sans reproche, pour que tu saches où ne pas chercher :</p>
+<ul>
+<li><strong>La conversion MP3</strong> (<code>FFmpeg.ts:47</code>) réencode correctement en <code>libmp3lame</code> à 192 kb/s. Pas de <code>-c copy</code> déguisé. C'est ton contournement immédiat, et il fonctionne : testé sur ton fichier Opus.</li>
+<li><strong>Aucune injection shell possible</strong> : tous les processus sont lancés avec un tableau d'arguments, sans <code>shell: true</code>. Crochets, parenthèses et espaces de tes noms de fichiers passent sans problème.</li>
+<li><strong>La validation d'URL</strong> (<code>assertSafeUrl</code>) bloque bien les protocoles non-http(s) et les URL commençant par <code>-</code>, et le <code>--</code> avant l'URL empêche l'injection d'options. 5 tests unitaires le confirment.</li>
+<li><strong>La configuration SQLite</strong> est correcte : WAL, <code>synchronous=NORMAL</code>, <code>busy_timeout</code>, checkpoint à la fermeture. Aucune requête concaténée, donc pas d'injection SQL.</li>
+<li><strong>Les codes de sortie ffmpeg</strong> sont correctement vérifiés — un échec n'est jamais pris pour un succès (sauf le cas « tué par signal »).</li>
+<li><strong>Aucune concaténation brute de segments</strong> : HLS et DASH sont entièrement délégués à yt-dlp. Le fichier n'est jamais assemblé à la main.</li>
+<li><strong>Les boutons Play et Ouvrir le dossier</strong> utilisent le vrai chemin, pas l'extension supposée. Ils sont justes.</li>
+</ul>
+
+<h2>Plan de correction proposé</h2>
+<p>Ordonné pour que chaque étape rende la suivante vérifiable. Rien n'est appliqué : j'attends ton feu vert.</p>
+<ol class="plan">
+<li><strong>Journalisation</strong> (V1) — sans ça, tout le reste se corrige à l'aveugle. Une heure de travail qui fait gagner du temps sur les six étapes suivantes.</li>
+<li><strong>ffprobe + <code>--encoding utf-8</code></strong> (R3, R6) — les deux fondations. Sans ffprobe, aucun correctif de format n'est propre ; sans le bon encodage, les chemins restent fragiles.</li>
+<li><strong>Sélecteurs de format</strong> (R1, R2, R8) — le cœur du bug. Un réglage « compatible montage » (H.264 + AAC) par défaut, et une option « qualité maximale » explicite pour qui veut de l'AV1.</li>
+<li><strong>Vérité sur le format</strong> (R5, J5) — migration de schéma d'abord, puis <code>ext</code> dérivé du fichier réel. Dans cet ordre, sinon tu casses ta base.</li>
+<li><strong>Fin des échecs silencieux</strong> (R4, J1, J12) — validation du fichier produit, avertissements remontés, erreurs affichées.</li>
+<li><strong>Éditeur média</strong> (R7, J3, J4, J11) — découpe et conversion qui produisent des fichiers exploitables.</li>
+<li><strong>Le reste</strong> (R9, R10, J6→J11, V2→V9) — au fil de l'eau, par petits lots.</li>
+</ol>
+<p class="note">Question ouverte : veux-tu du <strong>H.264/AAC par défaut</strong> (compatible partout, fichiers un peu plus lourds à qualité égale) avec une case « qualité maximale » pour les cas où tu regardes juste la vidéo ? C'est le choix que je recommande — mais c'est le tien, et il conditionne les étapes 3 et 4.</p>
+
+<h2>En attendant : comment récupérer tes fichiers actuels</h2>
+<p>Tes 9 fichiers ne sont pas perdus. Le bouton « Convertir en MP3 » de l'app fonctionne pour l'audio. Pour la vidéo, une ligne de commande avec le ffmpeg déjà installé suffit :</p>
+<pre><code>C:\Users\Cleme\AppData\Roaming\downloady\bin\ffmpeg.exe ^
+  -i "fichier.mp4" -c:v libx264 -crf 18 -preset medium -c:a aac -b:a 192k "fichier_montage.mp4"</code></pre>
+<p>C'est un réencodage, donc il prend du temps et perd un peu de qualité — inévitable, les codecs source ne sont pas convertibles sans. Si tu me donnes le feu vert, je peux aussi ajouter un bouton « Rendre compatible montage » dans l'app, qui fait exactement ça.</p>
+
+</main>

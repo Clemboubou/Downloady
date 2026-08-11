@@ -11,3 +11,8 @@ boot-*.txt
 
 test/
 
+
+# tests : artefacts generes
+tests/.build/
+tests/.tmp/
+tests/logs/

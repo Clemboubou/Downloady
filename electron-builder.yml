@@ -9,6 +9,9 @@ files:
   - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml,package-lock.json}'
   - '!test/*'
+  # La suite de tests et ses artefacts (médias téléchargés en E2E) n'ont rien
+  # à faire dans l'installeur : ils pesaient 85 Mo sur les 185 Mo du paquet.
+  - '!tests/**'
 asarUnpack:
   - resources/**
 win:

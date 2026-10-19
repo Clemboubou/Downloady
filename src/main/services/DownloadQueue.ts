@@ -3,13 +3,13 @@ import { existsSync, readdirSync, statSync, unlinkSync } from 'fs'
 import { app } from 'electron'
 import { randomUUID } from 'crypto'
 import type { YtDlp, RunningDownload } from './YtDlp'
-import type { DownloadsDB } from './DownloadsDB'
+import { RETRY_MESSAGE_PREFIX, type DownloadsDB } from './DownloadsDB'
 import type { Settings } from './Settings'
 import type { Logger } from './Logger'
 import type { DownloadItem, DownloadProgress, DownloadRequest, DownloadStatus } from '../../shared/ipc'
 import type { ActionType, VideoContainer } from '../../shared/formats'
 import { expectedExt, mergeFormatFor } from '../../shared/formats'
-import { classifyError, isRetriable, userMessage } from './errors'
+import { classifyError, isPermanent, isRetriable, userMessage } from './errors'
 
 interface QueueCallbacks {
   onProgress: (p: DownloadProgress) => void
@@ -30,7 +30,45 @@ interface JobRuntime {
   expectedStreams: number
   /** Noms de fichiers visés par yt-dlp : préfixes des résidus à nettoyer. */
   tempPaths: Set<string>
+  /** Horodatage du dernier événement de progression envoyé à l'interface. */
+  lastEmit: number
+  /** Dernier statut envoyé : un changement d'état passe toujours, sans délai. */
+  lastStatus: DownloadStatus | null
+  /** Horodatage de la dernière écriture de progression en base. */
+  lastPersist: number
+  /** Reprises déjà tentées avec le MÊME client après une coupure du flux. */
+  streamRetries: number
+  /** Meilleure hauteur vidéo annoncée pour ce job : référence anti-dégradation. */
+  refHeight: number | null
+  /** Rang réservé dans le nom du fichier (1 = sans suffixe) ; voir nameSuffix. */
+  nameRank?: number
 }
+
+/** Un process yt-dlp en cours, avec le numéro de l'exécution qui l'a lancé. */
+interface ActiveJob {
+  run: RunningDownload
+  token: number
+}
+
+/**
+ * Intervalle minimal entre deux événements de progression d'un même job.
+ * POURQUOI : yt-dlp écrit une ligne par bloc reçu, soit des dizaines par
+ * seconde et par téléchargement. Chacune partait en IPC et redessinait la
+ * liste ; quatre rafraîchissements par seconde suffisent à une barre fluide.
+ */
+const PROGRESS_EMIT_MS = 250
+/** Intervalle minimal entre deux écritures de progression en base. */
+const PROGRESS_PERSIST_MS = 1000
+/** Attente maximale de la mort d'un process tué (verrous de fichiers Windows). */
+const KILL_WAIT_MS = 5000
+/**
+ * Reprises accordées au même client quand YouTube coupe un flux en cours de
+ * route (HTTP 403 après quelques dizaines de Mo). Une relance obtient une
+ * nouvelle adresse et reprend le fichier partiel là où il s'est arrêté (-c).
+ */
+const STREAM_RETRY_MAX = 4
+/** En dessous de cette part de la hauteur de référence, la qualité est jugée dégradée. */
+const DEGRADED_RATIO = 0.75
 
 /** Runtime neuf (un job qui démarre n'hérite d'aucune progression). */
 function newRuntime(partial: Partial<JobRuntime> = {}): JobRuntime {
@@ -43,8 +81,22 @@ function newRuntime(partial: Partial<JobRuntime> = {}): JobRuntime {
     finishedStreams: 0,
     expectedStreams: 1,
     tempPaths: new Set(),
+    lastEmit: 0,
+    lastStatus: null,
+    lastPersist: 0,
+    streamRetries: 0,
+    refHeight: null,
     ...partial
   }
+}
+
+/**
+ * Ligne créée par l'éditeur média (conversion, découpe) et non par la file.
+ * Elle n'a ni sélecteur ni URL à retélécharger : la passer à yt-dlp donnerait
+ * « -f '' ». Même critère que DownloadsDB.reconcile.
+ */
+function isEditRow(item: DownloadItem): boolean {
+  return item.actionType === 'convert' || item.actionType === 'trim' || !item.formatSelector
 }
 
 /**
@@ -52,9 +104,16 @@ function newRuntime(partial: Partial<JobRuntime> = {}): JobRuntime {
  * job, fallback client YouTube et auto-retry (avec exclusions cancel/pause).
  */
 export class DownloadQueue {
-  private active = new Map<string, RunningDownload>()
+  private active = new Map<string, ActiveJob>()
   private runtime = new Map<string, JobRuntime>()
-  private lastPersist = new Map<string, number>()
+  /**
+   * Process tués mais pas encore morts. POURQUOI : tant qu'il vit, l'ancien
+   * yt-dlp verrouille son .part. Relancer le même job tout de suite (pause puis
+   * reprise rapide) faisait échouer le nouveau sur un fichier verrouillé.
+   */
+  private closing = new Map<string, Promise<void>>()
+  /** Numéro d'exécution : distingue un process de celui qui l'a remplacé. */
+  private seq = 0
 
   constructor(
     private readonly ytdlp: YtDlp,
@@ -74,15 +133,21 @@ export class DownloadQueue {
     return this.settings.get('videoContainer') === 'mkv' ? 'mkv' : 'mp4'
   }
 
+  /** Relu à chaque passage : un changement de réglage s'applique sans relance. */
   private get concurrency(): number {
-    return this.settings.get('concurrency')
+    const n = Number(this.settings.get('concurrency'))
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1
   }
 
   private get downloadDir(): string {
     return this.settings.get('downloadDir') ?? join(app.getPath('downloads'), 'Downloady')
   }
 
-  /** Relance la file au démarrage (après réconciliation des lignes interrompues). */
+  /**
+   * Relance la file au démarrage (après réconciliation des lignes interrompues).
+   * Peut aussi être rappelée à tout moment pour réévaluer la file, par exemple
+   * juste après un changement du réglage `concurrency`.
+   */
   kickstart(): void {
     this.tick()
   }
@@ -105,7 +170,8 @@ export class DownloadQueue {
       eta: null,
       filePath: null,
       errorMessage: null,
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      completedAt: null
     }
     this.db.insert(item)
     this.runtime.set(
@@ -118,27 +184,82 @@ export class DownloadQueue {
   }
 
   pause(id: string): void {
+    if (this.pauseOne(id)) this.tick()
+  }
+
+  /** Met en pause tout ce qui télécharge ou attend son tour. */
+  pauseAll(): void {
+    // Les lignes en attente d'abord : sinon chaque place libérée par un arrêt
+    // serait aussitôt reprise par la suivante de la file.
+    const cibles = [...this.db.byStatus('pending'), ...this.db.byStatus('downloading')]
+    for (const item of cibles) this.pauseOne(item.id)
+    // Une tentative automatique programmée repartirait toute seule dans
+    // quelques secondes : « tout mettre en pause » doit l'arrêter aussi.
+    for (const [id, rt] of this.runtime) if (rt.retryTimer) this.pauseOne(id)
+    this.tick()
+  }
+
+  /**
+   * Pause sans relance de la file (l'appelant s'en charge). Renvoie false si
+   * la ligne n'est pas dans un état qu'on peut suspendre.
+   *
+   * POURQUOI ce filtre : la pause écrivait 'paused' sans regarder l'état. Une
+   * ligne terminée, ou une conversion ffmpeg en cours, devenait « en pause »
+   * puis était renvoyée à yt-dlp à la reprise.
+   */
+  private pauseOne(id: string): boolean {
+    const item = this.db.get(id)
+    if (!item) return false
+    const attendRetry = item.status === 'error' && Boolean(this.runtime.get(id)?.retryTimer)
+    if (!this.active.has(id) && item.status !== 'pending' && !attendRetry) return false
     this.clearRetryTimer(id)
-    const running = this.active.get(id)
-    if (running) {
-      running.kill()
-      this.active.delete(id)
-    }
+    this.stopProcess(id)
     this.db.setStatus(id, 'paused')
     this.emitUpdated(id)
-    this.tick()
+    return true
   }
 
   resume(id: string): void {
-    const item = this.db.get(id)
-    if (!item || item.status === 'downloading') return
-    this.db.setStatus(id, 'pending')
-    this.emitUpdated(id)
+    if (this.resumeOne(id)) this.tick()
+  }
+
+  /** Reprend tout ce qui est en pause. */
+  resumeAll(): void {
+    for (const item of this.db.byStatus('paused')) this.resumeOne(item.id)
     this.tick()
   }
 
+  /**
+   * POURQUOI seulement 'paused' : la reprise acceptait tout sauf 'downloading'.
+   * Un appel sur une ligne terminée la retéléchargeait, sur une ligne en
+   * post-traitement il lançait un second process sur le même fichier.
+   */
+  private resumeOne(id: string): boolean {
+    const item = this.db.get(id)
+    if (!item || item.status !== 'paused' || isEditRow(item)) return false
+    this.db.setStatus(id, 'pending')
+    this.emitUpdated(id)
+    return true
+  }
+
   retry(id: string): void {
-    if (!this.db.get(id)) return
+    if (this.retryOne(id)) this.tick()
+  }
+
+  /** Relance tout ce qui est en erreur (hors conversions/découpes). */
+  retryFailed(): void {
+    for (const item of this.db.byStatus('error')) this.retryOne(item.id)
+    this.tick()
+  }
+
+  private retryOne(id: string): boolean {
+    const item = this.db.get(id)
+    if (!item) return false
+    // POURQUOI seulement 'error' : la relance acceptait n'importe quelle ligne.
+    // Terminée, elle était retéléchargée par-dessus le fichier livré ; au
+    // travail, son process continuait sous un statut 'pending'. Et une ligne
+    // d'édition se relance depuis « Mes fichiers », pas par yt-dlp.
+    if (item.status !== 'error' || isEditRow(item) || this.active.has(id)) return false
     this.clearRetryTimer(id)
     // Retry manuel : budget d'auto-retry et client réinitialisés, mais on PRÉSERVE
     // les cookies + User-Agent de la session navigateur (contexte anti-blocage).
@@ -153,32 +274,56 @@ export class DownloadQueue {
     )
     this.db.setStatus(id, 'pending', null)
     this.emitUpdated(id)
-    this.tick()
+    return true
   }
 
   async cancel(id: string): Promise<void> {
     this.clearRetryTimer(id)
     const rt = this.runtime.get(id)
-    const running = this.active.get(id)
-    if (running) {
-      running.kill()
-      this.active.delete(id)
-      // Attendre la mort EFFECTIVE : tant que le process vit, il tient ses
-      // fichiers ouverts, l'unlink échouerait (verrou Windows) et les résidus
-      // resteraient définitivement sur le disque. Le délai borne l'attente : un
-      // process récalcitrant ne doit pas figer l'annulation côté interface.
-      await Promise.race([
-        running.closed,
-        new Promise<void>((resolve) => setTimeout(resolve, 5000))
-      ])
-    }
-    if (rt) {
-      this.cleanupResidues(rt.tempPaths)
-      this.releaseCookies(rt)
-    }
+    // Résidus connus en mémoire ET en base : après un redémarrage, seule la
+    // base se souvient des fichiers partiels d'un téléchargement en pause.
+    const residus = new Set<string>([...(rt?.tempPaths ?? []), ...this.db.tempPaths(id)])
+    const mort = this.stopProcess(id)
+    // La ligne disparaît tout de suite : pendant l'attente ci-dessous, plus
+    // aucune action (reprise, nouvelle tentative) ne peut relancer ce job.
     this.runtime.delete(id)
     this.db.remove(id)
     this.tick()
+    // Attendre la mort EFFECTIVE : tant que le process vit, il tient ses
+    // fichiers ouverts, l'unlink échouerait (verrou Windows) et les résidus
+    // resteraient définitivement sur le disque. L'attente est bornée : un
+    // process récalcitrant ne doit pas figer l'annulation côté interface.
+    if (mort) await mort
+    this.cleanupResidues(residus)
+    if (rt) this.releaseCookies(rt)
+  }
+
+  /**
+   * Tue le process du job et le retire des actifs. Renvoie une promesse résolue
+   * à sa mort effective (ou après KILL_WAIT_MS), ou null s'il n'y avait rien à
+   * attendre. Tant qu'elle court, tick() ne relance pas ce job.
+   */
+  private stopProcess(id: string): Promise<void> | null {
+    const job = this.active.get(id)
+    if (!job) return this.closing.get(id) ?? null
+    job.run.kill()
+    // Retiré des actifs AVANT sa mort : ses derniers événements (progression
+    // tamponnée, code de sortie non nul provoqué par taskkill) portent un
+    // numéro d'exécution périmé et sont ignorés.
+    this.active.delete(id)
+    let minuteur: NodeJS.Timeout | undefined
+    const mort: Promise<void> = Promise.race([
+      job.run.closed,
+      new Promise<void>((resolve) => (minuteur = setTimeout(resolve, KILL_WAIT_MS)))
+    ]).then(() => {
+      if (minuteur) clearTimeout(minuteur)
+      if (this.closing.get(id) === mort) {
+        this.closing.delete(id)
+        this.tick()
+      }
+    })
+    this.closing.set(id, mort)
+    return mort
   }
 
   /**
@@ -193,6 +338,8 @@ export class DownloadQueue {
     for (const cible of tempPaths) {
       const dir = dirname(cible)
       const prefixe = basename(cible).replace(/\.[^.]+$/, '')
+      // Sans préfixe, le filtre ci-dessous viserait tous les .part du dossier.
+      if (!prefixe) continue
       let fichiers: string[]
       try {
         fichiers = readdirSync(dir)
@@ -200,8 +347,11 @@ export class DownloadQueue {
         continue
       }
       for (const nom of fichiers) {
-        if (!nom.startsWith(prefixe)) continue
-        if (!/\.(part|ytdl)$/i.test(nom) && !/\.f\d+\./i.test(nom)) continue
+        // Le point final compte : avec un modèle de nom sans identifiant,
+        // « Titre » ne doit pas emporter les résidus de « Titre 2 ».
+        if (!nom.startsWith(`${prefixe}.`)) continue
+        // « .part-Frag12 » : fragments HLS/DASH, laissés sur place eux aussi.
+        if (!/\.(part(-Frag\d+(\.part)?)?|ytdl)$/i.test(nom) && !/\.f\d+\./i.test(nom)) continue
         const chemin = join(dir, nom)
         try {
           unlinkSync(chemin)
@@ -241,10 +391,12 @@ export class DownloadQueue {
 
   private tick(): void {
     if (this.active.size >= this.concurrency) return
-    const pending = this.db.all().filter((d) => d.status === 'pending')
-    for (const item of pending) {
+    // Du plus ancien au plus récent : une file sert dans l'ordre d'arrivée.
+    for (const item of this.db.byStatus('pending')) {
       if (this.active.size >= this.concurrency) break
-      if (this.active.has(item.id)) continue
+      // Déjà lancé, ou son ancien process n'a pas fini de mourir (il sera
+      // repris par le tick déclenché à sa mort).
+      if (this.active.has(item.id) || this.closing.has(item.id)) continue
       this.startJob(item)
     }
   }
@@ -253,7 +405,13 @@ export class DownloadQueue {
     const rt = this.runtime.get(item.id) ?? newRuntime()
     this.runtime.set(item.id, rt)
 
-    const outputTemplate = join(this.downloadDir, this.settings.get('filenameTemplate'))
+    // Même vidéo téléchargée une seconde fois (autre résolution, ou à nouveau) :
+    // sans suffixe, yt-dlp trouve le fichier du premier téléchargement, répond
+    // « déjà téléchargé » et la nouvelle ligne pointait sur l'ancien fichier.
+    const outputTemplate = join(
+      this.downloadDir,
+      this.settings.get('filenameTemplate').replace(/\.%\(ext\)s$/, `${this.nameSuffix(item, rt)}.%(ext)s`)
+    )
     const action = (item.actionType as ActionType) ?? 'video'
     // 'progressive' (capture navigateur) ne déclenchait aucun conteneur : le flux
     // natif sortait tel quel. Seul l'audio n'est pas fusionné (--audio-format décide).
@@ -264,87 +422,202 @@ export class DownloadQueue {
     rt.expectedStreams = mergeFormat && item.formatSelector.includes('+') ? 2 : 1
     rt.lastPercent = 0
     rt.finishedStreams = 0
+    rt.lastEmit = 0
+    rt.lastStatus = null
+    rt.lastPersist = 0
 
     this.db.setStatus(item.id, 'downloading')
     this.emitUpdated(item.id)
 
     let finalPath: string | null = null
 
-    const running = this.ytdlp.start(
-      {
-        url: item.url,
-        formatSelector: item.formatSelector,
-        outputTemplate,
-        mergeFormat,
-        audioOnly: action === 'audio',
-        subtitleLang: item.subtitleLang,
-        clientIndex: rt.clientIndex,
-        cookieFile: rt.cookieFile,
-        userAgent: rt.userAgent
-      },
-      {
-        onProgress: (p) => {
-          const total = p.totalBytes
-          // Taille inconnue : on garde le DERNIER pourcentage connu du job. Le
-          // repli sur item.progress référençait le snapshot de création (0), un
-          // flux sans total_bytes restait donc bloqué à 0 %.
-          const fraction = total && total > 0 ? Math.min(1, p.downloadedBytes / total) : null
-          const flux = Math.max(rt.expectedStreams, rt.finishedStreams + 1)
-          const brut =
-            fraction === null ? rt.lastPercent : ((rt.finishedStreams + fraction) / flux) * 100
-          const percent = Math.min(100, Math.max(rt.lastPercent, brut))
-          rt.lastPercent = percent
-          if (p.status === 'finished') rt.finishedStreams += 1
-          // 'processing' seulement quand TOUS les flux sont arrivés : yt-dlp
-          // émet 'finished' à la fin de chacun, le statut clignotait.
-          const status: DownloadStatus =
-            p.status === 'finished' && rt.finishedStreams >= rt.expectedStreams
-              ? 'processing'
-              : 'downloading'
-          const prog: DownloadProgress = {
-            id: item.id,
-            status,
-            progress: percent,
-            downloadedBytes: p.downloadedBytes,
-            totalBytes: total,
-            speed: p.speed,
-            eta: p.eta
+    // Chaque lancement a son numéro. POURQUOI : un process tué (pause,
+    // annulation) parle encore après coup — progression tamponnée, puis code de
+    // sortie non nul sous Windows (taskkill ne passe pas par un signal). Ces
+    // événements tardifs repassaient la ligne en « téléchargement », ou étaient
+    // pris pour l'échec du process SUIVANT du même job : celui-ci était alors
+    // retiré des actifs et continuait en orphelin, hors de tout contrôle.
+    const token = ++this.seq
+    const courant = (): boolean => this.active.get(item.id)?.token === token
+
+    let run: RunningDownload
+    try {
+      run = this.ytdlp.start(
+        {
+          url: item.url,
+          formatSelector: item.formatSelector,
+          outputTemplate,
+          mergeFormat,
+          audioOnly: action === 'audio',
+          subtitleLang: item.subtitleLang,
+          clientIndex: rt.clientIndex,
+          cookieFile: rt.cookieFile,
+          userAgent: rt.userAgent
+        },
+        {
+          onProgress: (p) => {
+            if (!courant()) return
+            const total = p.totalBytes
+            // Taille inconnue : on garde le DERNIER pourcentage connu du job. Le
+            // repli sur item.progress référençait le snapshot de création (0), un
+            // flux sans total_bytes restait donc bloqué à 0 %.
+            const fraction = total && total > 0 ? Math.min(1, p.downloadedBytes / total) : null
+            const flux = Math.max(rt.expectedStreams, rt.finishedStreams + 1)
+            const brut =
+              fraction === null ? rt.lastPercent : ((rt.finishedStreams + fraction) / flux) * 100
+            const percent = Math.min(100, Math.max(rt.lastPercent, brut))
+            rt.lastPercent = percent
+            if (p.status === 'finished') rt.finishedStreams += 1
+            // 'processing' seulement quand TOUS les flux sont arrivés : yt-dlp
+            // émet 'finished' à la fin de chacun, le statut clignotait.
+            const status: DownloadStatus =
+              p.status === 'finished' && rt.finishedStreams >= rt.expectedStreams
+                ? 'processing'
+                : 'downloading'
+            const prog: DownloadProgress = {
+              id: item.id,
+              status,
+              progress: percent,
+              downloadedBytes: p.downloadedBytes,
+              totalBytes: total,
+              speed: p.speed,
+              eta: p.eta
+            }
+            // Débit d'événements borné, sauf pour ce qui ne doit pas attendre :
+            // un changement d'état et la fin d'un flux (sinon la barre resterait
+            // figée juste avant 100 % pendant le post-traitement).
+            const now = Date.now()
+            const important = status !== rt.lastStatus || p.status === 'finished'
+            if (important || now - rt.lastEmit >= PROGRESS_EMIT_MS) {
+              rt.lastEmit = now
+              rt.lastStatus = status
+              this.cb.onProgress(prog)
+            }
+            if (important || now - rt.lastPersist >= PROGRESS_PERSIST_MS) {
+              rt.lastPersist = now
+              this.persist(prog)
+              // Battement régulier tant qu'un job tourne : c'est lui qui fait
+              // démarrer les suivants quand l'utilisateur augmente le nombre de
+              // téléchargements simultanés (aucun événement ne le signale ici).
+              this.tick()
+            }
+          },
+          onFilePath: (path) => {
+            finalPath = path
+          },
+          onTempPath: (path) => {
+            if (rt.tempPaths.has(path)) return
+            rt.tempPaths.add(path)
+            this.db.addTempPath(item.id, path)
+          },
+          onResolution: (height) => {
+            if (!courant()) return
+            if (rt.refHeight === null || height >= rt.refHeight) {
+              rt.refHeight = height
+              return
+            }
+            if (height >= rt.refHeight * DEGRADED_RATIO) return
+            // Un client de secours qui ne sait fournir que du 360p livrait un
+            // « 1080p » de 17 Mo sans aucun message : on refuse plutôt que de
+            // tromper l'utilisateur sur ce qu'il obtient.
+            this.logger?.warn(
+              'file',
+              `${item.title} — ${height}p proposé au lieu de ${rt.refHeight}p : tentative refusée`
+            )
+            this.stopProcess(item.id)
+            this.rejectDegraded(item.id, height, rt.refHeight)
+          },
+          onDone: () => {
+            if (!courant()) return
+            this.active.delete(item.id)
+            // Le job est fini (succès ou fichier invalide) : plus besoin des cookies.
+            this.releaseCookies(rt)
+            // Un code de sortie 0 ne prouve rien : on vérifie le fichier livré
+            // avant de dire à l'utilisateur que c'est terminé.
+            const chemin = finalPath ?? ''
+            const probleme = this.validateOutput(chemin, action)
+            if (probleme) {
+              // Même traitement qu'une vraie erreur : un fichier absent ou vide
+              // mérite le repli sur un autre client YouTube et l'auto-retry, pas
+              // un échec sec.
+              this.logger?.error('file', `${item.title} — ${probleme}`)
+              this.handleError(item.id, probleme)
+              return
+            }
+            this.db.setCompleted(item.id, chemin)
+            // Fichiers partiels laissés par une tentative précédente (autre
+            // format, autre client) : le fichier final, lui, n'est pas touché.
+            this.cleanupResidues(rt.tempPaths)
+            this.runtime.delete(item.id)
+            this.logger?.info('file', `${item.title} — fichier livré : ${chemin}`)
+            this.emitUpdated(item.id)
+            this.tick()
+          },
+          onWarning: (message) => this.logger?.warn('file', `${item.title}\n${message}`),
+          onError: (message) => {
+            // Ignoré si le process a été remplacé ou arrêté volontairement. Couvre
+            // aussi le doublon 'error' puis 'close' émis pour un même process.
+            if (!courant()) return
+            this.active.delete(item.id)
+            this.handleError(item.id, message)
           }
-          this.cb.onProgress(prog)
-          this.persistThrottled(item.id, prog)
-        },
-        onFilePath: (path) => {
-          finalPath = path
-        },
-        onTempPath: (path) => {
-          rt.tempPaths.add(path)
-        },
-        onDone: () => {
-          this.active.delete(item.id)
-          // Le job est fini (succès ou fichier invalide) : plus besoin des cookies.
-          this.releaseCookies(rt)
-          // Un code de sortie 0 ne prouve rien : on vérifie le fichier livré
-          // avant de dire à l'utilisateur que c'est terminé.
-          const chemin = finalPath ?? ''
-          const probleme = this.validateOutput(chemin, action)
-          if (probleme) {
-            // Même traitement qu'une vraie erreur : un fichier absent ou vide
-            // mérite le repli sur un autre client YouTube et l'auto-retry, pas
-            // un échec sec.
-            this.logger?.error('file', `${item.title} — ${probleme}`)
-            this.handleError(item.id, probleme)
-            return
-          }
-          this.db.setCompleted(item.id, chemin)
-          this.logger?.info('file', `${item.title} — fichier livré : ${chemin}`)
-          this.emitUpdated(item.id)
-          this.tick()
-        },
-        onWarning: (message) => this.logger?.warn('file', `${item.title}\n${message}`),
-        onError: (message) => this.handleError(item.id, message)
+        }
+      )
+    } catch (e) {
+      // Lancement impossible (URL refusée, binaire absent). Sans ce garde-fou la
+      // ligne restait « en téléchargement » pour toujours, sans process, et
+      // l'exception remontait jusqu'à l'ajout alors que la ligne existait déjà.
+      const message = e instanceof Error ? e.message : String(e)
+      this.logger?.error('file', `${item.title} — lancement impossible : ${message}`)
+      this.releaseCookies(rt)
+      this.db.setStatus(item.id, 'error', `Lancement impossible : ${message}`)
+      this.emitUpdated(item.id)
+      return
+    }
+    this.active.set(item.id, { run, token })
+  }
+
+  /**
+   * Suffixe de nom (« (2) », « (3) »…) quand une autre ligne vise déjà le même
+   * fichier : même adresse et même extension de sortie. Vide sinon.
+   *
+   * Le suffixe doit rester le MÊME d'un lancement à l'autre du job (pause,
+   * nouvelle tentative, redémarrage de l'app) pour que la reprise retrouve son
+   * fichier partiel : on le relit donc dans les noms déjà visés par ce job.
+   */
+  private nameSuffix(item: DownloadItem, rt: JobRuntime): string {
+    const rang = (path: string): number | null => {
+      // « Titre [id] (2).mp4 », « Titre [id] (2).f308.webm »
+      const m = /\((\d+)\)(?:\.f\d+)?\.[^.\\/]+$/.exec(path)
+      return m ? Number(m[1]) : null
+    }
+    const suffixe = (n: number): string => {
+      // Réservé en mémoire : deux jobs lancés dans la même seconde n'ont encore
+      // écrit aucun fichier et choisiraient sinon le même rang.
+      rt.nameRank = n
+      return n > 1 ? ` (${n})` : ''
+    }
+    if (rt.nameRank) return suffixe(rt.nameRank)
+    const propres = [...rt.tempPaths, ...this.db.tempPaths(item.id)]
+    if (propres.length > 0) return suffixe(propres.map(rang).find((r) => r !== null) ?? 1)
+    const ext = (i: DownloadItem): string =>
+      (i.filePath ? extname(i.filePath).slice(1) : i.ext).toLowerCase()
+    const autres = this.db
+      .all()
+      .filter((o) => o.id !== item.id && o.url === item.url && ext(o) === ext(item))
+    if (autres.length === 0) return suffixe(1)
+    const pris = new Set<number>([1])
+    for (const o of autres) {
+      const reserve = this.runtime.get(o.id)?.nameRank
+      if (reserve) pris.add(reserve)
+      for (const p of [o.filePath ?? '', ...this.db.tempPaths(o.id)]) {
+        const n = rang(p)
+        if (n) pris.add(n)
       }
-    )
-    this.active.set(item.id, running)
+    }
+    let n = 2
+    while (pris.has(n)) n += 1
+    return suffixe(n)
   }
 
   /**
@@ -380,8 +653,8 @@ export class DownloadQueue {
     return null
   }
 
+  /** Échec du process COURANT d'un job (l'appelant l'a déjà retiré des actifs). */
   private handleError(id: string, message: string): void {
-    this.active.delete(id)
     // Exclusion : si l'utilisateur a bougé la ligne entre-temps (pause,
     // annulation), ne rien faire. 'processing' reste un état de travail : un
     // échec de post-traitement doit pouvoir être rejoué.
@@ -394,6 +667,23 @@ export class DownloadQueue {
     const rt = this.runtime.get(id) ?? newRuntime()
     const kind = classifyError(message)
 
+    // 0) Flux coupé en cours de téléchargement : même client, nouvelle adresse,
+    // reprise du fichier partiel. Changer de client ici faisait retomber sur un
+    // client limité au 360p alors que le premier fonctionnait.
+    if (
+      /unable to download video data/i.test(message) &&
+      /http error 403/i.test(message) &&
+      rt.streamRetries < STREAM_RETRY_MAX
+    ) {
+      rt.streamRetries += 1
+      this.runtime.set(id, rt)
+      this.logger?.info('file', `${item.title} — flux coupé (403), reprise ${rt.streamRetries}/${STREAM_RETRY_MAX}`)
+      this.db.setStatus(id, 'pending', null)
+      this.emitUpdated(id)
+      this.tick()
+      return
+    }
+
     // 1) Fallback client YouTube (tv, mweb…) tant qu'il en reste.
     const clientCount = this.ytdlp.fallbackClientCount(item.url)
     if (isRetriable(kind) && rt.clientIndex + 1 < clientCount) {
@@ -405,28 +695,32 @@ export class DownloadQueue {
       return
     }
 
-    // 2) Auto-retry planifié (si activé et sous le plafond).
+    // 2) Auto-retry planifié (si activé, sous le plafond, et si l'échec peut
+    // encore se résoudre tout seul : une vidéo privée ou un disque plein étaient
+    // rejoués N fois pour rien). Le compteur vit dans le runtime du job et
+    // n'est remis à zéro que par une relance MANUELLE : pas de boucle infinie.
+    const plafond = this.settings.get('autoRetryMaxAttempts')
     if (
       this.settings.get('autoRetryEnabled') &&
-      rt.autoRetryCount < this.settings.get('autoRetryMaxAttempts')
+      !isPermanent(kind) &&
+      rt.autoRetryCount < plafond
     ) {
       rt.autoRetryCount += 1
       rt.clientIndex = 0
       this.runtime.set(id, rt)
       const delay = this.settings.get('autoRetryIntervalSec') * 1000
-      this.db.setStatus(
-        id,
-        'error',
-        `Nouvelle tentative ${rt.autoRetryCount}/${this.settings.get('autoRetryMaxAttempts')}…`
-      )
+      this.db.setStatus(id, 'error', `${RETRY_MESSAGE_PREFIX}${rt.autoRetryCount}/${plafond}…`)
       this.emitUpdated(id)
       rt.retryTimer = setTimeout(() => {
+        rt.retryTimer = undefined
         if (this.db.get(id)?.status === 'error') {
           this.db.setStatus(id, 'pending', null)
           this.emitUpdated(id)
           this.tick()
         }
       }, delay)
+      // La place libérée profite tout de suite au job suivant de la file.
+      this.tick()
       return
     }
 
@@ -439,6 +733,27 @@ export class DownloadQueue {
     this.tick()
   }
 
+  /** Qualité inférieure à celle annoncée : client suivant, sinon échec explicite. */
+  private rejectDegraded(id: string, height: number, attendu: number): void {
+    const item = this.db.get(id)
+    if (!item) return
+    const rt = this.runtime.get(id) ?? newRuntime()
+    if (rt.clientIndex + 1 < this.ytdlp.fallbackClientCount(item.url)) {
+      rt.clientIndex += 1
+      this.runtime.set(id, rt)
+      this.db.setStatus(id, 'pending', null)
+    } else {
+      this.releaseCookies(rt)
+      this.db.setStatus(
+        id,
+        'error',
+        `YouTube n’a proposé que du ${height}p au lieu de ${attendu}p. Réessayer dans quelques minutes.`
+      )
+    }
+    this.emitUpdated(id)
+    this.tick()
+  }
+
   private clearRetryTimer(id: string): void {
     const rt = this.runtime.get(id)
     if (rt?.retryTimer) {
@@ -447,11 +762,8 @@ export class DownloadQueue {
     }
   }
 
-  private persistThrottled(id: string, p: DownloadProgress): void {
-    const now = Date.now()
-    if (now - (this.lastPersist.get(id) ?? 0) < 1000) return
-    this.lastPersist.set(id, now)
-    this.db.updateProgress(id, {
+  private persist(p: DownloadProgress): void {
+    this.db.updateProgress(p.id, {
       status: p.status,
       progress: p.progress,
       downloadedBytes: p.downloadedBytes,
@@ -468,7 +780,7 @@ export class DownloadQueue {
 
   killAll(): void {
     for (const rt of this.runtime.values()) if (rt.retryTimer) clearTimeout(rt.retryTimer)
-    for (const r of this.active.values()) r.kill()
+    for (const job of this.active.values()) job.run.kill()
     this.active.clear()
   }
 }

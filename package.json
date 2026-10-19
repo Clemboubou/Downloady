@@ -1,6 +1,6 @@
 {
   "name": "downloady",
-  "version": "0.0.1",
+  "version": "0.2.3",
   "description": "Downloady — gestionnaire personnel de téléchargement de médias (clone de 9xbuddy, moteur yt-dlp)",
   "main": "./out/main/index.js",
   "author": "Cleme",

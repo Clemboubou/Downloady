@@ -16,6 +16,9 @@ export const IpcChannels = {
   SHOW_IN_FOLDER: 'shell:show-in-folder',
   OPEN_EXTERNAL: 'shell:open-external',
   OPEN_LOGS: 'shell:open-logs',
+  OPEN_DOWNLOAD_DIR: 'shell:open-download-dir',
+  CLIPBOARD_READ_TEXT: 'clipboard:read-text',
+  WINDOW_IS_MAXIMIZED: 'window:is-maximized',
 
   // Binaires (yt-dlp / ffmpeg)
   BIN_STATUS: 'bin:status',
@@ -38,22 +41,16 @@ export const IpcChannels = {
   DOWNLOAD_RETRY: 'download:retry',
   DOWNLOADS_LIST: 'download:list',
   DOWNLOADS_CLEAR_COMPLETED: 'download:clear-completed',
+  DOWNLOADS_PAUSE_ALL: 'download:pause-all',
+  DOWNLOADS_RESUME_ALL: 'download:resume-all',
+  DOWNLOADS_RETRY_FAILED: 'download:retry-failed',
 
   // Édition média
   MEDIA_CONVERT_MP3: 'media:convert-mp3',
+  MEDIA_CONVERT: 'media:convert',
   MEDIA_TRIM: 'media:trim',
-
-  // Navigateur intégré
-  BROWSER_NAVIGATE: 'browser:navigate',
-  BROWSER_BACK: 'browser:back',
-  BROWSER_FORWARD: 'browser:forward',
-  BROWSER_RELOAD: 'browser:reload',
-  BROWSER_STOP: 'browser:stop',
-  BROWSER_SET_BOUNDS: 'browser:set-bounds',
-  BROWSER_SHOW: 'browser:show',
-  BROWSER_HIDE: 'browser:hide',
-  BROWSER_CLEAR_MEDIA: 'browser:clear-media',
-  BROWSER_DOWNLOAD_MEDIA: 'browser:download-media',
+  MEDIA_PROBE: 'media:probe',
+  MEDIA_DELETE: 'media:delete',
 
   // Deep-link & mises à jour app
   CONSUME_DEEP_LINK: 'deeplink:consume',
@@ -67,11 +64,27 @@ export const IpcEvents = {
   DOWNLOAD_PROGRESS: 'download:progress',
   DOWNLOAD_UPDATED: 'download:updated',
   BIN_PROGRESS: 'bin:progress',
-  BROWSER_NAV: 'browser:nav',
-  BROWSER_MEDIA: 'browser:media',
   DEEP_LINK: 'deeplink:received',
-  UPDATE_STATE: 'update:state'
+  UPDATE_STATE: 'update:state',
+  WINDOW_MAXIMIZED: 'window:maximized'
 } as const
+
+/** Cible d'une conversion depuis « Mes fichiers ». */
+export type ConvertTarget = 'mp3' | 'm4a' | 'wav' | 'mp4'
+
+/** Caractéristiques d'un fichier téléchargé, lues par ffprobe. */
+export interface MediaProbe {
+  durationSec: number | null
+  sizeBytes: number | null
+  width: number | null
+  height: number | null
+  fps: number | null
+  vcodec: string | null
+  acodec: string | null
+  /** Débit global en kbit/s. */
+  bitrateKbps: number | null
+  container: string | null
+}
 
 /** État des mises à jour applicatives. */
 export interface UpdateState {
@@ -79,30 +92,6 @@ export interface UpdateState {
   version: string | null
   progress: number
   message: string | null
-}
-
-/** État de navigation du navigateur intégré. */
-export interface BrowserNavState {
-  url: string
-  title: string
-  loading: boolean
-  canGoBack: boolean
-  canGoForward: boolean
-}
-
-/** Un média détecté par le navigateur intégré. */
-export interface DetectedMedia {
-  url: string
-  type: string
-  pageUrl: string
-  pageTitle: string
-}
-
-export interface Rect {
-  x: number
-  y: number
-  width: number
-  height: number
 }
 
 /** État d'un binaire géré par l'app. */
@@ -152,6 +141,18 @@ export interface SettingsData {
    * Ignoré en « qualité maximale » : seul mkv y accepte VP9/AV1 + Opus.
    */
   videoContainer: VideoContainer
+  /** Débit maximal par téléchargement en Kio/s (--limit-rate) ; 0 = illimité. */
+  speedLimitKbps: number
+  /** Écrire titre/auteur/date dans le fichier (--embed-metadata). */
+  embedMetadata: boolean
+  /** Intégrer la miniature comme pochette (--embed-thumbnail). */
+  embedThumbnail: boolean
+  /** Retirer les segments sponsorisés via SponsorBlock (--sponsorblock-remove sponsor). */
+  sponsorBlockRemove: boolean
+  /** Notification système à la fin d'un téléchargement (ou en cas d'échec). */
+  notifyOnComplete: boolean
+  /** Fermer la fenêtre réduit l'app dans la zone de notification au lieu de quitter. */
+  minimizeToTray: boolean
   /** Thème et langue (UI). */
   theme: 'system' | 'light' | 'dark'
   language: string
@@ -173,6 +174,12 @@ export const DEFAULT_SETTINGS: SettingsData = {
   mediaProfile: 'compatible',
   audioFormat: 'mp3',
   videoContainer: 'mp4',
+  speedLimitKbps: 0,
+  embedMetadata: true,
+  embedThumbnail: false,
+  sponsorBlockRemove: false,
+  notifyOnComplete: true,
+  minimizeToTray: false,
   theme: 'dark',
   language: 'fr'
 }
@@ -280,6 +287,8 @@ export interface DownloadItem {
   filePath: string | null
   errorMessage: string | null
   createdAt: number
+  /** Date de fin (ms epoch) ; absent sur les lignes antérieures à la migration. */
+  completedAt?: number | null
 }
 
 /** Options de découpe (trim). */

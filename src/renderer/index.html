@@ -3,12 +3,33 @@
   <head>
     <meta charset="UTF-8" />
     <title>Downloady</title>
+    <meta name="color-scheme" content="dark light" />
+    <!--
+      CSP alignée sur ce que l'interface charge réellement :
+      - scripts : uniquement ceux du paquet (aucun script distant ni en ligne) ;
+      - styles : feuille du paquet + attributs style posés par React ;
+      - images : miniatures distantes en HTTPS, data: pour les images embarquées ;
+      - médias : fichiers locaux uniquement ;
+      - réseau : rien d'autre que l'origine (rechargement à chaud en dev), tout
+        le reste passe par l'IPC du process main.
+    -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src * 'self' data: https:; media-src 'self' file: http: https: blob:; connect-src 'self' http: https:"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' file: blob:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
     />
+    <!-- Fond posé avant le chargement du CSS : pas de flash blanc à l'ouverture. -->
+    <style>
+      html {
+        background: #131211;
+      }
+      @media (prefers-color-scheme: light) {
+        html {
+          background: #fbfaf8;
+        }
+      }
+    </style>
   </head>
-  <body class="bg-white text-slate-900 dark:bg-night-300 dark:text-slate-100">
+  <body class="bg-background text-foreground">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

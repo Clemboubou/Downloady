@@ -3,83 +3,147 @@
 /* Mode sombre piloté par la classe .dark (System/Light/Dark), pas par prefers-color-scheme. */
 @custom-variant dark (&:is(.dark *));
 
-/* ── Jetons de couleur repris du design system 9xbuddy (shadcn « Slate/Default ») ── */
+/*
+ * ── Identité Downloady ──
+ * Neutres chauds presque sans teinte (plus de « bleu nuit »), UN seul accent
+ * safran, le tout en OKLCH : à clarté égale les deux thèmes ont le même poids
+ * visuel. Les surfaces se distinguent par leur clarté, pas par des ombres.
+ * Contraste vérifié en AA : texte ≥ 4,5:1, anneau de focus ≥ 3:1.
+ *
+ * `primary` = l'accent (aplat, jamais du texte : l'encre posée dessus est
+ * sombre). `accent` garde son sens shadcn : fond de survol / d'élément actif.
+ */
 :root {
-  --background: 0 0% 100%;
-  --foreground: 222.2 47.4% 11.2%;
-  --muted: 210 40% 96.1%;
-  --muted-foreground: 215.4 16.3% 46.9%;
-  --popover: 0 0% 100%;
-  --popover-foreground: 222.2 47.4% 11.2%;
-  --card: 0 0% 100%;
-  --card-foreground: 222.2 47.4% 11.2%;
-  --border: 214.3 31.8% 91.4%;
-  --input: 214.3 31.8% 91.4%;
-  --primary: 222.2 47.4% 11.2%;
-  --primary-foreground: 210 40% 98%;
-  --secondary: 210 40% 96.1%;
-  --secondary-foreground: 222.2 47.4% 11.2%;
-  --accent: 210 40% 96.1%;
-  --accent-foreground: 222.2 47.4% 11.2%;
-  --destructive: 0 100% 50%;
-  --destructive-foreground: 210 40% 98%;
-  --ring: 215 20.2% 65.1%;
-  --radius: 0.5rem;
+  /* Champs, listes déroulantes et barres de défilement natifs suivent le thème. */
+  color-scheme: light;
+  --background: oklch(0.985 0.003 85);
+  --foreground: oklch(0.21 0.006 70);
+  --muted: oklch(0.955 0.004 85);
+  --muted-foreground: oklch(0.46 0.008 70);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.21 0.006 70);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.006 70);
+  --border: oklch(0.9 0.005 85);
+  --input: oklch(0.84 0.006 85);
+  --primary: oklch(0.8 0.16 78);
+  --primary-foreground: oklch(0.22 0.04 70);
+  --secondary: oklch(0.935 0.005 85);
+  --secondary-foreground: oklch(0.21 0.006 70);
+  --accent: oklch(0.935 0.005 85);
+  --accent-foreground: oklch(0.21 0.006 70);
+  --destructive: oklch(0.52 0.19 27);
+  --destructive-foreground: oklch(0.985 0.003 85);
+  /* Plus sombre que l'aplat : un anneau safran clair disparaît sur fond blanc. */
+  --ring: oklch(0.58 0.14 70);
+  --success: oklch(0.48 0.12 152);
+  --warning: oklch(0.5 0.11 70);
+  --info: oklch(0.46 0.008 70);
 }
 
 .dark {
-  --background: 224 71% 4%;
-  --foreground: 213 31% 91%;
-  --muted: 223 47% 11%;
-  --muted-foreground: 215.4 16.3% 56.9%;
-  --popover: 224 71% 4%;
-  --popover-foreground: 215 20.2% 65.1%;
-  --card: 224 71% 4%;
-  --card-foreground: 213 31% 91%;
-  --border: 216 34% 17%;
-  --input: 216 34% 17%;
-  --primary: 210 40% 98%;
-  --primary-foreground: 222.2 47.4% 1.2%;
-  --secondary: 222.2 47.4% 11.2%;
-  --secondary-foreground: 210 40% 98%;
-  --accent: 216 34% 17%;
-  --accent-foreground: 210 40% 98%;
-  --destructive: 0 63% 31%;
-  --destructive-foreground: 210 40% 98%;
-  --ring: 210 9% 31%;
+  color-scheme: dark;
+  --background: oklch(0.175 0.004 70);
+  --foreground: oklch(0.94 0.004 85);
+  --muted: oklch(0.235 0.005 70);
+  --muted-foreground: oklch(0.71 0.006 80);
+  --popover: oklch(0.225 0.005 70);
+  --popover-foreground: oklch(0.94 0.004 85);
+  /* Un cran au-dessus du fond : les panneaux se détachent sans bordure lourde. */
+  --card: oklch(0.205 0.004 70);
+  --card-foreground: oklch(0.94 0.004 85);
+  --border: oklch(0.285 0.005 70);
+  --input: oklch(0.36 0.006 70);
+  --primary: oklch(0.82 0.16 80);
+  --primary-foreground: oklch(0.2 0.04 70);
+  --secondary: oklch(0.265 0.005 70);
+  --secondary-foreground: oklch(0.94 0.004 85);
+  --accent: oklch(0.265 0.005 70);
+  --accent-foreground: oklch(0.94 0.004 85);
+  /* Rouge clair (lisible en texte sur fond sombre) → texte foncé par-dessus. */
+  --destructive: oklch(0.72 0.16 25);
+  --destructive-foreground: oklch(0.18 0.03 25);
+  --ring: oklch(0.82 0.16 80);
+  --success: oklch(0.78 0.14 152);
+  --warning: oklch(0.82 0.14 80);
+  --info: oklch(0.71 0.006 80);
 }
 
 /* Expose les jetons à Tailwind v4 (utilitaires bg-background, text-foreground, etc.). */
 @theme inline {
-  --color-background: hsl(var(--background));
-  --color-foreground: hsl(var(--foreground));
-  --color-muted: hsl(var(--muted));
-  --color-muted-foreground: hsl(var(--muted-foreground));
-  --color-popover: hsl(var(--popover));
-  --color-popover-foreground: hsl(var(--popover-foreground));
-  --color-card: hsl(var(--card));
-  --color-card-foreground: hsl(var(--card-foreground));
-  --color-border: hsl(var(--border));
-  --color-input: hsl(var(--input));
-  --color-primary: hsl(var(--primary));
-  --color-primary-foreground: hsl(var(--primary-foreground));
-  --color-secondary: hsl(var(--secondary));
-  --color-secondary-foreground: hsl(var(--secondary-foreground));
-  --color-accent: hsl(var(--accent));
-  --color-accent-foreground: hsl(var(--accent-foreground));
-  --color-destructive: hsl(var(--destructive));
-  --color-destructive-foreground: hsl(var(--destructive-foreground));
-  --color-ring: hsl(var(--ring));
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
 
-  /* Fonds sombres custom hérités de 9xbuddy. */
-  --color-night-300: #1a1a2e;
-  --color-night-400: #16162a;
-  --color-night-500: #12122099;
-  --color-night-600: #0e0e1a;
+  /*
+   * Géométrie Windows 11 : 4 px pour ce qui vit dans la page (boutons, champs,
+   * lignes, panneaux), 8 px pour ce qui flotte (menus, dialogues, toasts).
+   * Toute l'échelle Tailwind est ramenée à ces deux valeurs : un `rounded-xl`
+   * oublié dans un écran ne peut plus produire une carte « bulle ».
+   */
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 4px;
+  --radius-lg: 4px;
+  --radius-xl: 8px;
+  --radius-2xl: 8px;
+  --radius-3xl: 8px;
 
-  --radius-lg: var(--radius);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-sm: calc(var(--radius) - 4px);
+  /* Une seule élévation, réservée à ce qui flotte : nette et courte, pas de halo. */
+  --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.12);
+  --shadow-md: 0 2px 6px oklch(0 0 0 / 0.16);
+  --shadow-lg: 0 4px 12px oklch(0 0 0 / 0.2);
+  --shadow-xl: 0 4px 12px oklch(0 0 0 / 0.2);
+  --shadow-2xl: 0 4px 12px oklch(0 0 0 / 0.2);
+
+  /*
+   * Police d'interface de Windows 11 (aucune police distante : CSP stricte).
+   * Deux graisses seulement, comme la rampe Windows : 400 et 600 — `font-medium`
+   * et `font-bold` sont ramenés à 600 pour ne pas multiplier les niveaux.
+   */
+  --font-sans: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-display: 'Segoe UI Variable Display', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
+  --font-weight-medium: 600;
+  --font-weight-bold: 600;
+
+  --animate-toast-in: toast-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  --animate-screen-in: screen-in 120ms ease-out;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem);
+  }
+}
+
+/*
+ * Opacité seule, PAS de translation : le navigateur intégré mesure son
+ * conteneur au montage pour y poser la vue native ; une transformation en
+ * cours décalerait cette mesure.
+ */
+@keyframes screen-in {
+  from {
+    opacity: 0;
+  }
 }
 
 html,
@@ -91,6 +155,87 @@ body,
 body {
   overflow: hidden;
   user-select: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Texte que l'on doit pouvoir copier (messages d'erreur, chemins…). */
+.selectable {
+  user-select: text;
+  cursor: text;
+}
+
+@layer base {
+  /*
+   * Focus clavier visible partout, même sur les boutons « nus » des écrans.
+   * En couche base : un utilitaire (`outline-none`, anneau du Button) garde la main.
+   */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background-color: color-mix(in oklch, var(--primary) 35%, transparent);
+  }
+
+  /* Une miniature ou une icône ne doit pas partir en glisser-déposer « fantôme ». */
+  img,
+  svg,
+  a {
+    -webkit-user-drag: none;
+  }
+
+  /* Corps Windows 11 : 14/20. Les chiffres qui défilent (vitesse, progression)
+     ne font plus danser le texte. */
+  body {
+    font-size: 14px;
+    line-height: 20px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Titres en coupe optique « Display », serrés : c'est eux qui portent la hiérarchie. */
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+}
+
+/* ── Barres de défilement fines, aux couleurs du thème ── */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  /* Bordure transparente + background-clip : poignée de 4 px dans une zone de 10 px. */
+  border: 3px solid transparent;
+  border-radius: 9999px;
+  background-color: color-mix(in oklch, var(--muted-foreground) 35%, transparent);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: color-mix(in oklch, var(--muted-foreground) 60%, transparent);
+}
+
+/* Animations et transitions coupées si l'utilisateur l'a demandé à l'OS. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .animate-toast-in,
+  .animate-screen-in {
+    animation: none !important;
+  }
 }
 
 /* Zones de déplacement de la fenêtre frameless. */

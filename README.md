@@ -21,8 +21,6 @@ requêtes réseau servent à l'extraction et au téléchargement des médias.
   (`-c`), progression temps réel, reprise auto des échecs.
 - **Robustesse YouTube** : cascade de clients (`tv`, `mweb`…), Deno pour nsig, mise à jour yt-dlp
   (stable/nightly), classification d'erreurs.
-- **Navigateur intégré** (Chromium) : détection des médias d'une page, réutilisation des cookies +
-  User-Agent de la session (anti-blocage Cloudflare).
 - **En masse (bulk)** : multi-URL, import CSV/TXT, développement de playlist.
 - **Édition** : conversion MP3, découpe avec fondus (ffmpeg).
 - **Confort** : thème clair/sombre, 19 langues (i18n), deep-link `downloady://process?url=…`,
@@ -52,14 +50,12 @@ src/
 │       ├── DownloadQueue.ts   # file, concurrence, fallback client, auto-retry
 │       ├── FFmpeg.ts          # conversion MP3, découpe/fondus
 │       ├── MediaEditor.ts     # post-traitement → nouvelles lignes
-│       ├── BrowserService.ts  # WebContentsView + détection média
-│       ├── CookieBridge.ts    # export cookies session → cookies.txt Netscape
 │       ├── Settings.ts        # réglages (userData/settings.json)
 │       ├── Updater.ts         # electron-updater
 │       └── deepLink.ts        # validation downloady://
 ├── preload/index.ts           # pont contextBridge (window.downloady)
 └── renderer/src/              # UI React
-    ├── screens/               # Home, Downloads, Browser, MyFiles, Settings, Setup, BulkPanel
+    ├── screens/               # Home, Downloads, MyFiles, Settings, Setup, BulkPanel
     ├── stores/                # Zustand (downloads, settings, UI)
     └── lib/                   # utils, i18n
 ```

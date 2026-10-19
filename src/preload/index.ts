@@ -3,11 +3,12 @@ import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type {
   BinaryStatus,
   BulkAnalyzeResult,
+  ConvertTarget,
   DownloadItem,
   DownloadRequest,
   MediaInfo,
+  MediaProbe,
   PlaylistExpansion,
-  Rect,
   SettingsData,
   TrimRequest
 } from '../shared/ipc'
@@ -25,7 +26,8 @@ const api = {
   window: {
     minimize: (): Promise<void> => ipcRenderer.invoke(IpcChannels.MINIMIZE),
     maximize: (): Promise<void> => ipcRenderer.invoke(IpcChannels.MAXIMIZE),
-    close: (): Promise<void> => ipcRenderer.invoke(IpcChannels.CLOSE)
+    close: (): Promise<void> => ipcRenderer.invoke(IpcChannels.CLOSE),
+    isMaximized: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.WINDOW_IS_MAXIMIZED)
   },
   system: {
     pickDirectory: (): Promise<string | null> => ipcRenderer.invoke(IpcChannels.PICK_DIRECTORY),
@@ -34,7 +36,11 @@ const api = {
       ipcRenderer.invoke(IpcChannels.SHOW_IN_FOLDER, path),
     openExternal: (url: string): Promise<void> =>
       ipcRenderer.invoke(IpcChannels.OPEN_EXTERNAL, url),
-    openLogs: (): Promise<string> => ipcRenderer.invoke(IpcChannels.OPEN_LOGS)
+    openLogs: (): Promise<string> => ipcRenderer.invoke(IpcChannels.OPEN_LOGS),
+    /** Ouvre le dossier de sortie courant dans l'explorateur ('' si OK, sinon message). */
+    openDownloadDir: (): Promise<string> => ipcRenderer.invoke(IpcChannels.OPEN_DOWNLOAD_DIR),
+    /** Texte du presse-papiers (lu côté main : le renderer est en bac à sable). */
+    readClipboardText: (): Promise<string> => ipcRenderer.invoke(IpcChannels.CLIPBOARD_READ_TEXT)
   },
   binaries: {
     status: (): Promise<BinaryStatus[]> => ipcRenderer.invoke(IpcChannels.BIN_STATUS),
@@ -63,13 +69,23 @@ const api = {
     retry: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOAD_RETRY, id),
     list: (): Promise<DownloadItem[]> => ipcRenderer.invoke(IpcChannels.DOWNLOADS_LIST),
     clearCompleted: (): Promise<void> =>
-      ipcRenderer.invoke(IpcChannels.DOWNLOADS_CLEAR_COMPLETED)
+      ipcRenderer.invoke(IpcChannels.DOWNLOADS_CLEAR_COMPLETED),
+    pauseAll: (): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOADS_PAUSE_ALL),
+    resumeAll: (): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOADS_RESUME_ALL),
+    retryFailed: (): Promise<void> => ipcRenderer.invoke(IpcChannels.DOWNLOADS_RETRY_FAILED)
   },
   media: {
     convertToMp3: (id: string): Promise<DownloadItem> =>
       ipcRenderer.invoke(IpcChannels.MEDIA_CONVERT_MP3, id),
+    /** Convertit vers un autre format ; crée une NOUVELLE ligne, l'original est conservé. */
+    convert: (id: string, target: ConvertTarget): Promise<DownloadItem> =>
+      ipcRenderer.invoke(IpcChannels.MEDIA_CONVERT, id, target),
     trim: (id: string, opts: TrimRequest): Promise<DownloadItem> =>
-      ipcRenderer.invoke(IpcChannels.MEDIA_TRIM, id, opts)
+      ipcRenderer.invoke(IpcChannels.MEDIA_TRIM, id, opts),
+    probe: (id: string): Promise<MediaProbe | null> =>
+      ipcRenderer.invoke(IpcChannels.MEDIA_PROBE, id),
+    /** Envoie le fichier à la corbeille et retire la ligne de la base. */
+    delete: (id: string): Promise<void> => ipcRenderer.invoke(IpcChannels.MEDIA_DELETE, id)
   },
   deepLink: {
     consume: (): Promise<string | null> => ipcRenderer.invoke(IpcChannels.CONSUME_DEEP_LINK)
@@ -78,25 +94,6 @@ const api = {
     check: (): Promise<unknown> => ipcRenderer.invoke(IpcChannels.UPDATE_CHECK),
     download: (): Promise<void> => ipcRenderer.invoke(IpcChannels.UPDATE_DOWNLOAD),
     install: (): Promise<void> => ipcRenderer.invoke(IpcChannels.UPDATE_INSTALL)
-  },
-  browser: {
-    navigate: (url: string): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_NAVIGATE, url),
-    back: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_BACK),
-    forward: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_FORWARD),
-    reload: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_RELOAD),
-    stop: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_STOP),
-    setBounds: (rect: Rect): Promise<void> =>
-      ipcRenderer.invoke(IpcChannels.BROWSER_SET_BOUNDS, rect),
-    show: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_SHOW),
-    hide: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_HIDE),
-    clearMedia: (): Promise<void> => ipcRenderer.invoke(IpcChannels.BROWSER_CLEAR_MEDIA),
-    downloadMedia: (media: {
-      url: string
-      title: string
-      pageUrl: string
-      /** Type détecté (extension ou content-type) : décide audio vs vidéo. */
-      type: string
-    }): Promise<DownloadItem> => ipcRenderer.invoke(IpcChannels.BROWSER_DOWNLOAD_MEDIA, media)
   },
   events: {
     onDownloadProgress: (cb: (p: unknown) => void): Unsubscribe => {
@@ -114,16 +111,6 @@ const api = {
       ipcRenderer.on(IpcEvents.BIN_PROGRESS, l)
       return () => ipcRenderer.removeListener(IpcEvents.BIN_PROGRESS, l)
     },
-    onBrowserNav: (cb: (s: unknown) => void): Unsubscribe => {
-      const l = (_: unknown, p: unknown): void => cb(p)
-      ipcRenderer.on(IpcEvents.BROWSER_NAV, l)
-      return () => ipcRenderer.removeListener(IpcEvents.BROWSER_NAV, l)
-    },
-    onBrowserMedia: (cb: (m: unknown) => void): Unsubscribe => {
-      const l = (_: unknown, p: unknown): void => cb(p)
-      ipcRenderer.on(IpcEvents.BROWSER_MEDIA, l)
-      return () => ipcRenderer.removeListener(IpcEvents.BROWSER_MEDIA, l)
-    },
     onDeepLink: (cb: (url: string) => void): Unsubscribe => {
       const l = (_: unknown, url: unknown): void => cb(url as string)
       ipcRenderer.on(IpcEvents.DEEP_LINK, l)
@@ -133,6 +120,11 @@ const api = {
       const l = (_: unknown, p: unknown): void => cb(p)
       ipcRenderer.on(IpcEvents.UPDATE_STATE, l)
       return () => ipcRenderer.removeListener(IpcEvents.UPDATE_STATE, l)
+    },
+    onWindowMaximized: (cb: (maximized: boolean) => void): Unsubscribe => {
+      const l = (_: unknown, m: unknown): void => cb(m === true)
+      ipcRenderer.on(IpcEvents.WINDOW_MAXIMIZED, l)
+      return () => ipcRenderer.removeListener(IpcEvents.WINDOW_MAXIMIZED, l)
     }
   }
 }

@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { app } from 'electron'
-import { existsSync } from 'fs'
+import { existsSync, renameSync } from 'fs'
 import { extname, join, resolve } from 'path'
 import type { Logger } from './Logger'
 import type { DownloadItem, DownloadStatus } from '../../shared/ipc'
@@ -52,8 +52,31 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
       const ext = extname(String(r.filePath)).slice(1).toLowerCase()
       if (ext) update.run(ext, r.id)
     }
+  },
+
+  // v3 — date de fin (`completedAt`) et résidus à nettoyer (`tempPaths`).
+  // ALTER TABLE seulement si la colonne manque : la migration reste rejouable
+  // sans erreur « duplicate column ». Les lignes déjà terminées gardent
+  // completedAt à NULL (date inconnue, on ne l'invente pas).
+  (db) => {
+    const colonnes = new Set(
+      (db.prepare(`PRAGMA table_info(downloads)`).all() as Array<{ name: string }>).map((c) =>
+        String(c.name)
+      )
+    )
+    if (!colonnes.has('completedAt')) db.exec(`ALTER TABLE downloads ADD COLUMN completedAt INTEGER`)
+    if (!colonnes.has('tempPaths')) db.exec(`ALTER TABLE downloads ADD COLUMN tempPaths TEXT`)
   }
 ]
+
+/**
+ * Début du message d'attente posé par la file entre deux tentatives
+ * automatiques. Partagé avec DownloadQueue : au boot, une ligne restée sur ce
+ * message attend un minuteur mort avec l'application (voir reconcile).
+ */
+export const RETRY_MESSAGE_PREFIX = 'Nouvelle tentative '
+
+type Statement = ReturnType<DatabaseSync['prepare']>
 
 /**
  * Forme canonique d'un chemin pour la comparaison : Windows est insensible à la
@@ -71,14 +94,85 @@ function cheminCanonique(p: string): string {
  */
 export class DownloadsDB {
   private db: DatabaseSync
+  /**
+   * Requêtes préparées, compilées une seule fois. POURQUOI : updateProgress et
+   * get tournent plusieurs fois par seconde et par téléchargement ; recompiler
+   * le SQL à chaque appel était du travail perdu sur le thread principal.
+   */
+  private stmts = new Map<string, Statement>()
 
   constructor(private readonly logger?: Logger) {
     const dbPath = join(app.getPath('userData'), 'downloads.db')
-    this.db = new DatabaseSync(dbPath)
-    this.db.exec('PRAGMA journal_mode = WAL')
-    this.db.exec('PRAGMA synchronous = NORMAL')
-    this.db.exec('PRAGMA busy_timeout = 5000')
+    this.db = this.ouvrir(dbPath)
     this.migrate()
+  }
+
+  private stmt(sql: string): Statement {
+    let s = this.stmts.get(sql)
+    if (!s) {
+      s = this.db.prepare(sql)
+      this.stmts.set(sql, s)
+    }
+    return s
+  }
+
+  /** Ouvre la base, règle les PRAGMA et vérifie qu'elle est lisible. */
+  private ouvrirEtVerifier(dbPath: string): DatabaseSync {
+    const db = new DatabaseSync(dbPath)
+    try {
+      db.exec('PRAGMA journal_mode = WAL')
+      db.exec('PRAGMA synchronous = NORMAL')
+      db.exec('PRAGMA busy_timeout = 5000')
+      const lignes = db.prepare('PRAGMA quick_check').all() as Array<Record<string, unknown>>
+      const verdict = lignes.map((l) => String(Object.values(l)[0])).join(' ; ')
+      if (verdict !== 'ok') throw new Error(`base corrompue (quick_check : ${verdict.slice(0, 300)})`)
+      return db
+    } catch (e) {
+      // Fermer AVANT de relancer l'erreur : Windows refuserait de renommer un
+      // fichier encore ouvert.
+      try {
+        db.close()
+      } catch {
+        /* déjà fermée */
+      }
+      throw e
+    }
+  }
+
+  /**
+   * Ouverture tolérante à une base corrompue (coupure de courant, disque plein).
+   *
+   * POURQUOI : une base illisible faisait échouer le constructeur, donc tout le
+   * démarrage de l'application, sans issue pour l'utilisateur. Comme pour
+   * settings.json, on met le fichier de côté (il reste récupérable) et on
+   * repart d'une base vide. Seule une vraie corruption déclenche ce repli : un
+   * verrou ou un refus d'accès ne doit surtout pas faire écarter une base saine.
+   */
+  private ouvrir(dbPath: string): DatabaseSync {
+    try {
+      return this.ouvrirEtVerifier(dbPath)
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      if (!/corrompue|corrupt|malformed|not a database/i.test(message)) throw e
+      const suffixe = `.corrupt-${Date.now()}`
+      // Le journal WAL appartient à la base écartée : laissé en place, SQLite
+      // tenterait de le rejouer sur la base neuve.
+      for (const ext of ['', '-wal', '-shm']) {
+        try {
+          if (existsSync(dbPath + ext)) renameSync(dbPath + ext, dbPath + suffixe + ext)
+        } catch (err) {
+          this.logger?.error(
+            'db',
+            `mise à l'écart impossible (${dbPath + ext}) : ${err instanceof Error ? err.message : String(err)}`
+          )
+        }
+      }
+      this.logger?.error(
+        'db',
+        `downloads.db illisible (${message}) — conservée sous ${dbPath + suffixe}, nouvelle base créée`
+      )
+      return this.ouvrirEtVerifier(dbPath)
+    }
   }
 
   /** Applique les migrations manquantes en lisant réellement `user_version`. */
@@ -86,8 +180,21 @@ export class DownloadsDB {
     const row = this.db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
     const from = Number(row?.user_version ?? 0)
     for (let v = from; v < MIGRATIONS.length; v++) {
-      MIGRATIONS[v](this.db)
-      this.db.exec(`PRAGMA user_version = ${v + 1}`)
+      // Migration et numéro de version dans la MÊME transaction : une coupure au
+      // milieu ne laisse jamais un schéma à moitié migré sous un mauvais numéro.
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        MIGRATIONS[v](this.db)
+        this.db.exec(`PRAGMA user_version = ${v + 1}`)
+        this.db.exec('COMMIT')
+      } catch (e) {
+        try {
+          this.db.exec('ROLLBACK')
+        } catch {
+          /* transaction déjà annulée par SQLite */
+        }
+        throw e
+      }
       this.logger?.info('db', `migration ${v} -> ${v + 1} appliquée`)
     }
   }
@@ -122,12 +229,24 @@ export class DownloadsDB {
       )
       .run()
 
+    // Une ligne en attente d'une tentative automatique n'a plus de minuteur :
+    // il est mort avec l'application. Sans cela elle resterait indéfiniment en
+    // erreur sur « Nouvelle tentative 1/3… », message qui promet une suite.
+    const relances = this.db
+      .prepare(
+        `UPDATE downloads SET status='pending', errorMessage=NULL, speed=NULL, eta=NULL
+         WHERE status='error' AND errorMessage LIKE ? AND NOT ${edition}`
+      )
+      .run(`${RETRY_MESSAGE_PREFIX}%`)
+
     // Une ligne « terminée » dont le fichier a disparu (déplacé, supprimé, ou
     // jamais livré) ment à l'utilisateur : le bouton Ouvrir est un no-op muet.
     const completes = this.db
       .prepare(`SELECT id, filePath FROM downloads WHERE status='completed'`)
       .all() as Array<{ id: string; filePath: string | null }>
-    const invalider = this.db.prepare(`UPDATE downloads SET status='error', errorMessage=? WHERE id=?`)
+    const invalider = this.db.prepare(
+      `UPDATE downloads SET status='error', errorMessage=?, completedAt=NULL WHERE id=?`
+    )
     let fantomes = 0
     for (const r of completes) {
       if (r.filePath && existsSync(r.filePath)) continue
@@ -137,7 +256,7 @@ export class DownloadsDB {
 
     this.logger?.info(
       'db',
-      `réconciliation : ${Number(reprises.changes)} téléchargement(s) repris, ` +
+      `réconciliation : ${Number(reprises.changes) + Number(relances.changes)} téléchargement(s) repris, ` +
         `${Number(edits.changes)} édition(s) en erreur, ${fantomes} fichier(s) fantôme(s)`
     )
   }
@@ -160,54 +279,55 @@ export class DownloadsDB {
       eta: r.eta ?? null,
       filePath: r.filePath ?? null,
       errorMessage: r.errorMessage ?? null,
-      createdAt: r.createdAt
+      createdAt: r.createdAt,
+      completedAt: r.completedAt ?? null
     }
   }
 
   insert(item: DownloadItem): void {
-    this.db
-      .prepare(
-        `INSERT INTO downloads
-         (id,url,title,thumbnail,ext,formatSelector,actionType,subtitleLang,status,progress,
-          downloadedBytes,totalBytes,speed,eta,filePath,errorMessage,createdAt)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
-      )
-      .run(
-        item.id,
-        item.url,
-        item.title,
-        item.thumbnail,
-        item.ext,
-        item.formatSelector,
-        item.actionType,
-        item.subtitleLang,
-        item.status,
-        item.progress,
-        item.downloadedBytes,
-        item.totalBytes,
-        item.speed,
-        item.eta,
-        item.filePath,
-        item.errorMessage,
-        item.createdAt
-      )
+    this.stmt(
+      `INSERT INTO downloads
+       (id,url,title,thumbnail,ext,formatSelector,actionType,subtitleLang,status,progress,
+        downloadedBytes,totalBytes,speed,eta,filePath,errorMessage,createdAt,completedAt)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    ).run(
+      item.id,
+      item.url,
+      item.title,
+      item.thumbnail,
+      item.ext,
+      item.formatSelector,
+      item.actionType,
+      item.subtitleLang,
+      item.status,
+      item.progress,
+      item.downloadedBytes,
+      item.totalBytes,
+      item.speed,
+      item.eta,
+      item.filePath,
+      item.errorMessage,
+      item.createdAt,
+      item.completedAt ?? null
+    )
   }
 
   updateProgress(
     id: string,
     p: { status: DownloadStatus; progress: number; downloadedBytes: number; totalBytes: number | null; speed: number | null; eta: number | null }
   ): void {
-    this.db
-      .prepare(
-        `UPDATE downloads SET status=?, progress=?, downloadedBytes=?, totalBytes=?, speed=?, eta=? WHERE id=?`
-      )
-      .run(p.status, p.progress, p.downloadedBytes, p.totalBytes, p.speed, p.eta, id)
+    this.stmt(
+      `UPDATE downloads SET status=?, progress=?, downloadedBytes=?, totalBytes=?, speed=?, eta=? WHERE id=?`
+    ).run(p.status, p.progress, p.downloadedBytes, p.totalBytes, p.speed, p.eta, id)
   }
 
   setStatus(id: string, status: DownloadStatus, errorMessage: string | null = null): void {
-    this.db
-      .prepare(`UPDATE downloads SET status=?, errorMessage=? WHERE id=?`)
-      .run(status, errorMessage, id)
+    // Tout changement d'état arrête ou redémarre le transfert : le débit et le
+    // temps restant d'avant n'ont plus de sens (une ligne en pause affichait
+    // encore son ancien débit). Idem pour la date de fin d'une ligne relancée.
+    this.stmt(
+      `UPDATE downloads SET status=?, errorMessage=?, speed=NULL, eta=NULL, completedAt=NULL WHERE id=?`
+    ).run(status, errorMessage, id)
   }
 
   setCompleted(id: string, filePath: string): void {
@@ -215,22 +335,63 @@ export class DownloadsDB {
     // conteneur final). On la dérive du chemin réel plutôt que de garder celle
     // devinée par l'UI avant le téléchargement.
     const ext = extname(filePath).slice(1).toLowerCase()
-    this.db
-      .prepare(
-        `UPDATE downloads SET status='completed', progress=100, filePath=?,
-         ext=COALESCE(NULLIF(?,''), ext), speed=NULL, eta=NULL WHERE id=?`
-      )
-      .run(filePath, ext, id)
+    this.stmt(
+      `UPDATE downloads SET status='completed', progress=100, filePath=?,
+       ext=COALESCE(NULLIF(?,''), ext), speed=NULL, eta=NULL, errorMessage=NULL,
+       completedAt=?, tempPaths=NULL WHERE id=?`
+    ).run(filePath, ext, Date.now(), id)
   }
 
   get(id: string): DownloadItem | null {
-    const r = this.db.prepare(`SELECT * FROM downloads WHERE id=?`).get(id)
+    const r = this.stmt(`SELECT * FROM downloads WHERE id=?`).get(id)
     return r ? this.rowToItem(r) : null
   }
 
   all(): DownloadItem[] {
-    const rows = this.db.prepare(`SELECT * FROM downloads ORDER BY createdAt DESC`).all()
+    const rows = this.stmt(`SELECT * FROM downloads ORDER BY createdAt DESC`).all()
     return rows.map((r) => this.rowToItem(r))
+  }
+
+  /**
+   * Lignes dans l'un des états donnés, de la PLUS ANCIENNE à la plus récente.
+   *
+   * POURQUOI cet ordre : la file piochait dans all() (plus récent d'abord) et
+   * servait donc le dernier ajouté en premier. Sur un lot de vingt liens, les
+   * premiers de la liste passaient en dernier. rowid départage les ajouts de la
+   * même milliseconde.
+   */
+  byStatus(...statuses: DownloadStatus[]): DownloadItem[] {
+    if (statuses.length === 0) return []
+    const rows = this.stmt(
+      `SELECT * FROM downloads WHERE status IN (${statuses.map(() => '?').join(',')})
+       ORDER BY createdAt ASC, rowid ASC`
+    ).all(...statuses)
+    return rows.map((r) => this.rowToItem(r))
+  }
+
+  /**
+   * Noms de fichiers visés par yt-dlp pour ce téléchargement (préfixes de ses
+   * résidus .part). POURQUOI en base : la file ne les gardait qu'en mémoire,
+   * annuler après un redémarrage un téléchargement en pause laissait donc ses
+   * fichiers partiels sur le disque pour toujours.
+   */
+  tempPaths(id: string): string[] {
+    const r = this.stmt(`SELECT tempPaths FROM downloads WHERE id=?`).get(id) as
+      | { tempPaths?: string | null }
+      | undefined
+    if (!r?.tempPaths) return []
+    try {
+      const liste: unknown = JSON.parse(String(r.tempPaths))
+      return Array.isArray(liste) ? liste.filter((p): p is string => typeof p === 'string') : []
+    } catch {
+      return []
+    }
+  }
+
+  addTempPath(id: string, path: string): void {
+    const connus = this.tempPaths(id)
+    if (connus.includes(path)) return
+    this.stmt(`UPDATE downloads SET tempPaths=? WHERE id=?`).run(JSON.stringify([...connus, path]), id)
   }
 
   /**
@@ -244,21 +405,23 @@ export class DownloadsDB {
   knowsFilePath(path: string): boolean {
     if (!path) return false
     const cible = cheminCanonique(path)
-    const rows = this.db
-      .prepare(`SELECT filePath FROM downloads WHERE filePath IS NOT NULL AND filePath <> ''`)
-      .all() as Array<{ filePath: string }>
+    const rows = this.stmt(
+      `SELECT filePath FROM downloads WHERE filePath IS NOT NULL AND filePath <> ''`
+    ).all() as Array<{ filePath: string }>
     return rows.some((r) => cheminCanonique(String(r.filePath)) === cible)
   }
 
   remove(id: string): void {
-    this.db.prepare(`DELETE FROM downloads WHERE id=?`).run(id)
+    this.stmt(`DELETE FROM downloads WHERE id=?`).run(id)
   }
 
   clearCompleted(): void {
-    this.db.prepare(`DELETE FROM downloads WHERE status='completed'`).run()
+    this.stmt(`DELETE FROM downloads WHERE status='completed'`).run()
   }
 
   close(): void {
+    // Les requêtes préparées appartiennent à la connexion qu'on ferme.
+    this.stmts.clear()
     try {
       this.db.exec('PRAGMA wal_checkpoint(FULL)')
       this.db.close()

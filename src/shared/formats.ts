@@ -15,6 +15,18 @@ export type AudioFormat = 'mp3' | 'm4a'
 export type VideoContainer = 'mp4' | 'mkv'
 export type ActionType = 'video' | 'audio' | 'progressive'
 
+/** Hauteur maximale servie en H.264 par YouTube et la plupart des sites. */
+export const H264_MAX_HEIGHT = 1080
+
+/**
+ * Faut-il convertir en H.264 après téléchargement ? Oui quand le profil
+ * « compatible » demande EXPLICITEMENT plus que 1080p : ces définitions
+ * n'existent qu'en VP9/AV1, refusés par les logiciels de montage.
+ */
+export function needsH264Transcode(profile: MediaProfile, height?: number | null): boolean {
+  return profile === 'compatible' && !!height && height > H264_MAX_HEIGHT
+}
+
 /**
  * Sélecteur vidéo. En mode compatible : H.264 (avc1) + AAC (m4a), avec repli
  * progressif puis repli total pour ne jamais bloquer un site qui n'offre pas
@@ -23,6 +35,18 @@ export type ActionType = 'video' | 'audio' | 'progressive'
 export function buildVideoSelector(profile: MediaProfile, height?: number | null): string {
   const cap = height ? `[height<=${height}]` : ''
   if (profile === 'max') return `bestvideo${cap}+bestaudio/best${cap}`
+  if (needsH264Transcode(profile, height)) {
+    // Au-dessus de 1080p il n'existe pas de H.264 : on prend le flux VP9/AV1
+    // (SDR d'abord, un HDR 10 bits ressort délavé une fois converti en 8 bits),
+    // que le moteur convertit ensuite. Repli sur le chemin H.264 habituel.
+    const haut = `bestvideo${cap}[height>${H264_MAX_HEIGHT}]`
+    return (
+      `${haut}[dynamic_range=SDR]+bestaudio[ext=m4a]/` +
+      `${haut}+bestaudio[ext=m4a]/` +
+      `${haut}+bestaudio/` +
+      buildVideoSelector(profile, H264_MAX_HEIGHT)
+    )
+  }
   return (
     `bestvideo[vcodec^=avc1]${cap}+bestaudio[ext=m4a]/` +
     `best[vcodec^=avc1]${cap}/` +
@@ -61,6 +85,17 @@ export function expectedExt(
 ): string {
   if (action === 'audio') return profile === 'max' ? 'auto' : audioFormat
   return profile === 'max' ? 'mkv' : container
+}
+
+/**
+ * Le conteneur accepte-t-il une pochette intégrée (--embed-thumbnail) ?
+ *
+ * POURQUOI une liste fermée : sur un conteneur non géré (wav, webm), yt-dlp
+ * lève une erreur de post-traitement et le téléchargement entier passe en
+ * échec alors que le fichier est bon. Dans le doute (« auto », inconnu), non.
+ */
+export function supportsEmbeddedThumbnail(ext: string | null | undefined): boolean {
+  return /^(mp4|mkv|m4a|mp3)$/.test((ext ?? '').toLowerCase())
 }
 
 /**

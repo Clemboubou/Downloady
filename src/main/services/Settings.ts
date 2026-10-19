@@ -18,6 +18,20 @@ const ENUMS = {
 /** Schémas de proxy que yt-dlp sait consommer. */
 const PROXY_RE = /^(https?|socks4a?|socks5h?):\/\/[^\s]+$/i
 
+/** Plafond de la limite de débit, en Kio/s (≈ 1 Go/s : au-delà, autant ne rien limiter). */
+const SPEED_LIMIT_MAX_KBPS = 1_000_000
+
+/** Réglages booléens : validés strictement (typeof), jamais par coercition. */
+type BoolKey =
+  | 'autoUpdateYtdlp'
+  | 'autoRetryEnabled'
+  | 'youtubeClientFallback'
+  | 'embedMetadata'
+  | 'embedThumbnail'
+  | 'sponsorBlockRemove'
+  | 'notifyOnComplete'
+  | 'minimizeToTray'
+
 /** Un segment « .. » sortirait du dossier de sortie choisi par l'utilisateur. */
 function contientRemontee(p: string): boolean {
   return p.split(/[\\/]+/).some((seg) => seg === '..')
@@ -38,12 +52,20 @@ export class Settings {
   private load(): SettingsData {
     let brut: string
     try {
-      brut = readFileSync(this.path, 'utf-8')
+      // Sans la marque d'ordre d'octets : le Bloc-notes en ajoute une, et
+      // JSON.parse la refuse — un fichier édité à la main partait en « .corrupt ».
+      brut = readFileSync(this.path, 'utf-8').replace(/^﻿/, '')
     } catch {
       return { ...DEFAULT_SETTINGS } // premier lancement : fichier absent
     }
     try {
-      return this.normalize({ ...DEFAULT_SETTINGS, ...JSON.parse(brut) })
+      // Le fichier passe par le MÊME filtre que les patchs du renderer : une clé
+      // absente (settings.json d'une version antérieure) ou une valeur absurde
+      // (édition à la main : "oui" pour un booléen, un nombre pour un texte)
+      // retombe sur son défaut, sans emporter les autres réglages avec elle.
+      // Avant, une seule valeur du mauvais type faisait lever normalize() et
+      // tout le fichier était traité comme corrompu.
+      return this.normalize({ ...DEFAULT_SETTINGS, ...this.sanitize(JSON.parse(brut)) })
     } catch (e) {
       // V6 : un JSON illisible (écriture interrompue par un crash) était avalé
       // en silence, puis le premier set() écrasait définitivement les réglages.
@@ -67,15 +89,33 @@ export class Settings {
   }
 
   private normalize(s: SettingsData): SettingsData {
+    // Tous ces réglages sont des ENTIERS : « 2,5 téléchargements simultanés »
+    // ou « --limit-rate 512.4K » n'ont pas de sens, on arrondit avant de borner.
     const clamp = (n: number, lo: number, hi: number, def: number): number =>
-      Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def
+      typeof n === 'number' && Number.isFinite(n) ? Math.max(lo, Math.min(hi, Math.round(n))) : def
+    const bool = (cle: BoolKey): boolean =>
+      typeof s[cle] === 'boolean' ? s[cle] : DEFAULT_SETTINGS[cle]
     return {
       ...s,
       concurrency: clamp(s.concurrency, 1, 10, 3),
       concurrentFragments: clamp(s.concurrentFragments, 1, 16, 4),
       autoRetryIntervalSec: clamp(s.autoRetryIntervalSec, 5, 3600, 30),
       autoRetryMaxAttempts: clamp(s.autoRetryMaxAttempts, 1, 20, 3),
-      filenameTemplate: s.filenameTemplate?.trim() || DEFAULT_SETTINGS.filenameTemplate,
+      // 0 = illimité (aucun --limit-rate) : c'est aussi le repli si la valeur est illisible.
+      speedLimitKbps: clamp(s.speedLimitKbps, 0, SPEED_LIMIT_MAX_KBPS, DEFAULT_SETTINGS.speedLimitKbps),
+      // Booléens stricts : "false" (chaîne) est « vrai » en JavaScript, et ces
+      // drapeaux ajoutent ou retirent des arguments yt-dlp.
+      embedMetadata: bool('embedMetadata'),
+      embedThumbnail: bool('embedThumbnail'),
+      sponsorBlockRemove: bool('sponsorBlockRemove'),
+      notifyOnComplete: bool('notifyOnComplete'),
+      minimizeToTray: bool('minimizeToTray'),
+      autoUpdateYtdlp: bool('autoUpdateYtdlp'),
+      autoRetryEnabled: bool('autoRetryEnabled'),
+      youtubeClientFallback: bool('youtubeClientFallback'),
+      filenameTemplate:
+        (typeof s.filenameTemplate === 'string' && s.filenameTemplate.trim()) ||
+        DEFAULT_SETTINGS.filenameTemplate,
       // Ces trois clés pilotent directement les arguments yt-dlp/ffmpeg : une
       // valeur inconnue (settings.json édité à la main) produirait un fichier
       // illisible. On retombe donc sur le défaut « compatible montage ».
@@ -102,15 +142,22 @@ export class Settings {
     const refuser = (cle: string, valeur: unknown): void =>
       this.logger?.warn('réglages', `valeur refusée pour « ${cle} » : ${JSON.stringify(valeur)}`)
 
-    const nombre = (cle: 'concurrency' | 'concurrentFragments' | 'autoRetryIntervalSec' | 'autoRetryMaxAttempts'): void => {
+    const nombre = (
+      cle:
+        | 'concurrency'
+        | 'concurrentFragments'
+        | 'autoRetryIntervalSec'
+        | 'autoRetryMaxAttempts'
+        | 'speedLimitKbps'
+    ): void => {
       if (!(cle in src)) return
       const v = src[cle]
-      // Les bornes sont appliquées par normalize() : ici on garantit le type.
+      // Les bornes et l'arrondi sont appliqués par normalize() : ici on garantit le type.
       if (typeof v === 'number' && Number.isFinite(v)) out[cle] = v
       else refuser(cle, v)
     }
 
-    const booleen = (cle: 'autoUpdateYtdlp' | 'autoRetryEnabled' | 'youtubeClientFallback'): void => {
+    const booleen = (cle: BoolKey): void => {
       if (!(cle in src)) return
       const v = src[cle]
       if (typeof v === 'boolean') out[cle] = v
@@ -154,9 +201,15 @@ export class Settings {
     nombre('concurrentFragments')
     nombre('autoRetryIntervalSec')
     nombre('autoRetryMaxAttempts')
+    nombre('speedLimitKbps')
     booleen('autoUpdateYtdlp')
     booleen('autoRetryEnabled')
     booleen('youtubeClientFallback')
+    booleen('embedMetadata')
+    booleen('embedThumbnail')
+    booleen('sponsorBlockRemove')
+    booleen('notifyOnComplete')
+    booleen('minimizeToTray')
     enumeration('ytdlpChannel')
     enumeration('cookiesFromBrowser')
     enumeration('mediaProfile')

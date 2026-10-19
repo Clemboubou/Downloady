@@ -1,15 +1,22 @@
-import { appendFileSync, mkdirSync, renameSync, rmSync, statSync } from 'fs'
+import { appendFileSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'fs'
 import { join } from 'path'
 
 /** Taille au-delà de laquelle le fichier courant est archivé. */
 const MAX_BYTES = 1_000_000
 /** Nombre d'archives conservées (downloady.1.log … downloady.3.log). */
 const KEEP = 3
+/**
+ * Longueur maximale d'une entrée. Un stderr de ffmpeg en boucle ou une page
+ * d'erreur HTML renvoyée par un site peut peser plusieurs Mo : une seule entrée
+ * ferait alors tourner toutes les archives et effacerait l'historique utile.
+ */
+const MAX_MESSAGE_CHARS = 20_000
 
 export type LogLevel = 'INFO' | 'WARN' | 'ERROR'
 
 /**
  * Journal fichier minimaliste (userData/logs/), avec rotation par taille.
+ * Occupation disque bornée : (KEEP + 1) × MAX_BYTES, à une entrée près.
  *
  * POURQUOI : sans trace des arguments réellement passés à yt-dlp/ffmpeg ni du
  * stderr, un échec de post-traitement est totalement silencieux — c'est ce qui
@@ -20,6 +27,12 @@ export type LogLevel = 'INFO' | 'WARN' | 'ERROR'
  */
 export class Logger {
   private readonly file: string
+  /**
+   * Taille du fichier courant, suivie en mémoire. POURQUOI : un `statSync` par
+   * ligne doublait les appels système pendant un téléchargement bavard. -1 =
+   * inconnue, à relire sur le disque.
+   */
+  private size = -1
 
   constructor(private readonly dir: string) {
     this.file = join(dir, 'downloady.log')
@@ -28,6 +41,7 @@ export class Logger {
     } catch {
       /* disque en lecture seule : la journalisation devient un no-op */
     }
+    this.purgeStrayArchives()
   }
 
   /** Dossier à ouvrir depuis les Paramètres. */
@@ -58,21 +72,35 @@ export class Logger {
 
   private write(level: LogLevel, scope: string, message: string): void {
     try {
+      let texte = String(message)
+      if (texte.length > MAX_MESSAGE_CHARS) {
+        // On garde le début (la commande, le contexte) ET la fin (l'erreur
+        // réelle est presque toujours dans les dernières lignes d'un stderr).
+        const moitie = MAX_MESSAGE_CHARS / 2
+        texte =
+          `${texte.slice(0, moitie)}\n… [${texte.length - MAX_MESSAGE_CHARS} caractères omis] …\n` +
+          texte.slice(-moitie)
+      }
+      const ligne = `[${new Date().toISOString()}] ${level} ${scope} — ${texte}\n`
       this.rotateIfNeeded()
-      appendFileSync(this.file, `[${new Date().toISOString()}] ${level} ${scope} — ${message}\n`, 'utf8')
+      appendFileSync(this.file, ligne, 'utf8')
+      this.size += Buffer.byteLength(ligne, 'utf8')
     } catch {
-      /* jamais faire échouer l'app à cause d'un log */
+      // Jamais faire échouer l'app à cause d'un log. La taille est relue au
+      // prochain passage : le fichier a pu être supprimé ou verrouillé.
+      this.size = -1
     }
   }
 
   private rotateIfNeeded(): void {
-    let size = 0
-    try {
-      size = statSync(this.file).size
-    } catch {
-      return // pas encore de fichier
+    if (this.size < 0) {
+      try {
+        this.size = statSync(this.file).size
+      } catch {
+        this.size = 0 // pas encore de fichier
+      }
     }
-    if (size < MAX_BYTES) return
+    if (this.size < MAX_BYTES) return
     // On décale les archives : .2 -> .3, .1 -> .2, courant -> .1
     try {
       rmSync(join(this.dir, `downloady.${KEEP}.log`), { force: true })
@@ -84,8 +112,26 @@ export class Logger {
         }
       }
       renameSync(this.file, join(this.dir, 'downloady.1.log'))
+      this.size = 0
     } catch {
-      /* rotation impossible : on continue d'écrire dans le fichier courant */
+      // Rotation impossible : on continue d'écrire dans le fichier courant, et
+      // on relit sa taille réelle au prochain passage.
+      this.size = -1
+    }
+  }
+
+  /**
+   * Supprime les archives au-delà de KEEP (laissées par une version qui en
+   * gardait davantage) : sans cela, elles resteraient indéfiniment sur le disque.
+   */
+  private purgeStrayArchives(): void {
+    try {
+      for (const nom of readdirSync(this.dir)) {
+        const n = Number(nom.match(/^downloady\.(\d+)\.log$/)?.[1])
+        if (Number.isInteger(n) && n > KEEP) rmSync(join(this.dir, nom), { force: true })
+      }
+    } catch {
+      /* dossier illisible : rien à purger */
     }
   }
 }

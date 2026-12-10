@@ -13,9 +13,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { join } from 'node:path'
 import { build, log, TMP_DIR } from './helpers.mjs'
 
-let parseTimecode, buildSection, asDownloadRequest, YtDlp, FFmpeg, BinaryManager, MediaEditor, planCompression, frontiereCompression, masquesParCcd, fake
+let buildVideoSelector, isH264Codec, parseTimecode, buildSection, asDownloadRequest, YtDlp, FFmpeg, BinaryManager, MediaEditor, planCompression, frontiereCompression, masquesParCcd, fake
 
 before(async () => {
+  build('src/shared/formats.ts', 'formats.unit.mjs')
+  ;({ buildVideoSelector, isH264Codec } = await import('./.build/formats.unit.mjs'))
   build('src/shared/section.ts', 'section.unit.mjs')
   ;({ parseTimecode, buildSection } = await import('./.build/section.unit.mjs'))
   build('src/main/services/ipcValidation.ts', 'ipcValidation.unit.mjs')
@@ -254,6 +256,27 @@ describe('Arguments yt-dlp — mode VIDÉO', () => {
       !startVideo().includes('--no-warnings'),
       '--no-warnings masque « ffprobe not found » et « Requested formats are incompatible »'
     )
+  })
+})
+
+describe('Sélecteur H.264 selon les sites', () => {
+  test('le H.264 annoncé « h264 » (TikTok) est reconnu comme « avc1 » (YouTube)', () => {
+    assert.ok(isH264Codec('avc1.64001F'))
+    assert.ok(isH264Codec('h264'))
+    assert.ok(!isH264Codec('h265'))
+    assert.ok(!isH264Codec('bytevc1'))
+    assert.ok(!isH264Codec('unknown'))
+    assert.ok(!isH264Codec(null))
+  })
+
+  test('le profil compatible filtre « avc » et « h264 », pas seulement « avc1 »', () => {
+    assert.match(buildVideoSelector('compatible'), /\[vcodec~='\^\(avc\|h264\)'\]/)
+  })
+
+  test('sans hauteur choisie, le sélecteur ne contient aucune borne de hauteur', () => {
+    // YtDlp.applyCodecPolicy relit « height<=N » comme le choix de l'utilisateur :
+    // une borne ajoutée ici plafonnerait tous les Shorts verticaux à 854p.
+    assert.doesNotMatch(buildVideoSelector('compatible'), /height/)
   })
 })
 

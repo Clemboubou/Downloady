@@ -137,7 +137,7 @@ describe('Format réellement choisi par yt-dlp', { skip: !dispo && 'binaires non
 
   test('un sélecteur corrigé produirait bien du H.264 + AAC (validation du correctif)', () => {
     const corrige =
-      'bestvideo[vcodec^=avc1]+bestaudio[ext=m4a]/best[vcodec^=avc1]/bestvideo+bestaudio/best'
+      "bestvideo[vcodec~='^(avc|h264)']+bestaudio[ext=m4a]/best[vcodec~='^(avc|h264)']/bestvideo+bestaudio/best"
     const r = simuler(corrige)
     assert.match(r.vcodec, /avc1|h264/i)
     assert.match(r.acodec, /mp4a|aac/i)

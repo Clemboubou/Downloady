@@ -47,11 +47,18 @@ export function buildVideoSelector(profile: MediaProfile, height?: number | null
       buildVideoSelector(profile, H264_MAX_HEIGHT)
     )
   }
+  // Le H.264 s'annonce « avc1… » (YouTube, Twitch VOD) ou « h264 » (TikTok).
+  const h264 = `[vcodec~='^(avc|h264)']`
   return (
-    `bestvideo[vcodec^=avc1]${cap}+bestaudio[ext=m4a]/` +
-    `best[vcodec^=avc1]${cap}/` +
+    `bestvideo${h264}${cap}+bestaudio[ext=m4a]/` +
+    `best${h264}${cap}/` +
     `bestvideo${cap}+bestaudio/best${cap}`
   )
+}
+
+/** Le codec vidéo annoncé par le site est-il du H.264 ? */
+export function isH264Codec(vcodec: string | null | undefined): boolean {
+  return !!vcodec && /^(avc|h264)/i.test(vcodec)
 }
 
 /** Sélecteur audio. En mode compatible on écarte Opus au profit de l'AAC/m4a. */

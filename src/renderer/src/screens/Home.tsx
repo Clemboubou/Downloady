@@ -25,6 +25,7 @@ import {
   buildAudioSelector,
   buildVideoSelector,
   expectedExt,
+  isH264Codec,
   needsH264Transcode
 } from '../../../shared/formats'
 import { buildSection } from '../../../shared/section'
@@ -55,7 +56,7 @@ const isVideo = (f: MediaFormat): boolean => f.kind === 'video' || f.kind === 'p
  */
 function summarize(info: MediaInfo, profile: MediaProfile): FormatSummary {
   const videos = info.formats.filter(isVideo)
-  const avc = videos.filter((f) => f.vcodec?.startsWith('avc1'))
+  const avc = videos.filter((f) => isH264Codec(f.vcodec))
   const pool = profile === 'compatible' && avc.length > 0 ? avc : videos
 
   const audios = info.formats.filter((f) => f.kind === 'audio')

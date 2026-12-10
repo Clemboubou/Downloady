@@ -7,7 +7,7 @@
  * donc aucune dépendance supplémentaire à installer.
  */
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, appendFileSync, existsSync } from 'node:fs'
+import { mkdirSync, appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
@@ -24,8 +24,21 @@ export const YTDLP = join(BIN_DIR, 'yt-dlp.exe')
 export const FFMPEG = join(BIN_DIR, 'ffmpeg.exe')
 export const FFPROBE = join(BIN_DIR, 'ffprobe.exe')
 
-/** Dossier de sortie réel de l'app (là où atterrissent les fichiers de l'utilisateur). */
-export const DOWNLOADS_DIR = join(homedir(), 'Downloads', 'Downloady')
+/**
+ * Dossier de sortie réel de l'app (là où atterrissent les fichiers de l'utilisateur) :
+ * celui choisi dans les réglages, sinon le dossier par défaut.
+ */
+export const DOWNLOADS_DIR = (() => {
+  try {
+    const reglages = JSON.parse(
+      readFileSync(join(homedir(), 'AppData', 'Roaming', 'downloady', 'settings.json'), 'utf8')
+    )
+    if (typeof reglages.downloadDir === 'string' && reglages.downloadDir) return reglages.downloadDir
+  } catch {
+    // Pas de réglages lisibles : dossier par défaut.
+  }
+  return join(homedir(), 'Downloads', 'Downloady')
+})()
 
 // On vise l'exécutable natif et non le shim .cmd : depuis Node 20, spawn refuse
 // les .cmd/.bat sans `shell: true` (correctif CVE-2024-27980).

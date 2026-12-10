@@ -1,16 +1,16 @@
 import { app } from 'electron'
 import { join } from 'path'
-import { existsSync } from 'fs'
-import { chmod, copyFile, mkdir, readdir, rename, rm, stat } from 'fs/promises'
+import { existsSync, renameSync, rmSync } from 'fs'
+import { chmod, mkdir, readdir, rename, rm, stat } from 'fs/promises'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
-import extract from 'extract-zip'
 import {
   DownloadError,
   describeFsError,
   downloadFile,
   fetchText,
-  renameWithRetry
+  renameWithRetry,
+  sha256File
 } from './httpDownload'
 import type { Logger } from './Logger'
 import type { BinaryStatus } from '../../shared/ipc'
@@ -43,6 +43,10 @@ const YTDLP_REPO: Record<'stable' | 'nightly', string> = {
   nightly: 'yt-dlp/yt-dlp-nightly-builds'
 }
 
+function ytdlpReleaseUrl(channel: 'stable' | 'nightly'): string {
+  return `https://github.com/${YTDLP_REPO[channel]}/releases/latest/download`
+}
+
 // Builds ffmpeg GPL (BtbN) — archives par plateforme.
 const FFMPEG_ARCHIVE: Record<Platform, string | null> = {
   win: 'ffmpeg-master-latest-win64-gpl.zip',
@@ -66,6 +70,18 @@ const MIN_DENO_ZIP_BYTES = 5 * 1024 * 1024
 /** Un exécutable tout juste écrit peut être retenu longtemps par l'antivirus. */
 const FIRST_RUN_TIMEOUT_MS = 90_000
 const VERSION_TIMEOUT_MS = 30_000
+const EXTRACT_TIMEOUT_MS = 300_000
+/** Essais de mise en place de yt-dlp quand l'antivirus retient le fichier neuf. */
+const SWAP_ATTEMPTS = 6
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** yt-dlp téléchargé et contrôlé, en attente de remplacer le binaire en place. */
+interface StagedYtdlp {
+  path: string
+  version: string
+  sha256: string
+}
 
 export interface EnsureProgress {
   binary: string
@@ -93,11 +109,18 @@ function parseSha256(text: string, fileName: string): string | null {
 /**
  * Gère les binaires externes (yt-dlp, ffmpeg) dans un dossier user-writable.
  * Téléchargés au premier lancement → conformité GPL (pas de redistribution) et
- * auto-update possible (yt-dlp -U). Jamais bundlés dans app.asar.
+ * mises à jour possibles. Jamais bundlés dans app.asar.
  *
  * Règle d'or des installations : le nouveau binaire est téléchargé, vérifié
  * (SHA-256 publié) et exécuté une fois À CÔTÉ, puis seulement mis en place. Un
  * binaire fonctionnel n'est donc jamais remplacé par un fichier douteux.
+ *
+ * POURQUOI yt-dlp n'utilise plus `-U` : yt-dlp.exe est un bundle PyInstaller qui
+ * lit son code DANS le .exe, à mesure des besoins, en se fiant au chemin. Si le
+ * fichier change pendant qu'un process tourne (mise à jour au démarrage + analyse
+ * lancée aussitôt), celui-ci lit le mauvais octet et meurt : « zlib.error :
+ * incorrect header check ». Le fichier n'est donc remplacé que lorsqu'aucun
+ * process ne l'utilise (voir acquireYtdlp).
  */
 export class BinaryManager {
   private readonly binDir = join(app.getPath('userData'), 'bin')
@@ -109,8 +132,29 @@ export class BinaryManager {
   >()
   /** Versions déjà lues, tant que le fichier n'a pas changé (taille + date). */
   private readonly versions = new Map<string, { stamp: string; version: string }>()
+  /** Process yt-dlp en cours : tant qu'il y en a, le fichier ne doit pas changer. */
+  private ytdlpUsers = 0
+  private stagedYtdlp: StagedYtdlp | null = null
 
   constructor(private readonly logger?: Logger) {}
+
+  /**
+   * À appeler juste avant de lancer yt-dlp ; la fonction rendue est à appeler à
+   * sa mort effective. Une mise à jour prête attend la dernière libération.
+   */
+  acquireYtdlp(): () => void {
+    this.ytdlpUsers += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.ytdlpUsers -= 1
+      if (this.ytdlpUsers > 0 || !this.stagedYtdlp) return
+      this.commitStagedYtdlp().catch((e) =>
+        this.logger?.warn('binaires', `mise en place de yt-dlp impossible : ${message(e)}`)
+      )
+    }
+  }
 
   get ytdlpPath(): string {
     return join(this.binDir, this.platform === 'win' ? 'yt-dlp.exe' : 'yt-dlp')
@@ -137,7 +181,12 @@ export class BinaryManager {
     return this.binDir
   }
 
-  /** Copie de secours de yt-dlp, le temps d'une mise à jour (sans .exe : jamais lancée). */
+  /** yt-dlp téléchargé, en attente de mise en place (avec une extension exécutable). */
+  private get ytdlpCandidatePath(): string {
+    return join(this.binDir, this.platform === 'win' ? 'yt-dlp.new.exe' : 'yt-dlp.new')
+  }
+
+  /** Copie de secours laissée par les anciennes versions, interrompues pendant `-U`. */
   private get ytdlpBackupPath(): string {
     return join(this.binDir, 'yt-dlp.bak')
   }
@@ -195,6 +244,7 @@ export class BinaryManager {
 
   async ytdlpVersion(): Promise<string | null> {
     if (!this.hasYtdlp()) return null
+    const release = this.acquireYtdlp()
     try {
       return await this.cachedVersion(this.ytdlpPath, ['--version'], (out) => out.trim())
     } catch (e) {
@@ -202,6 +252,8 @@ export class BinaryManager {
       // s'affichait comme « version inconnue » sans autre explication.
       this.logger?.warn('binaires', `yt-dlp --version a échoué : ${message(e)}`)
       return null
+    } finally {
+      release()
     }
   }
 
@@ -253,42 +305,58 @@ export class BinaryManager {
   }
 
   /**
-   * Met à jour yt-dlp sur le canal choisi (via -U/--update-to, sinon
-   * re-téléchargement). Si tout échoue, le binaire en place reste utilisable.
+   * Met à jour yt-dlp sur le canal choisi. La somme SHA-256 publiée dit s'il y a
+   * quelque chose à faire ; un exe abîmé diffère d'elle et se répare donc aussi.
+   * Le nouveau fichier est préparé à côté et prend la place de l'ancien dès
+   * qu'aucun process ne l'utilise. Rend la version installée, ou celle à venir.
+   * Si tout échoue, le binaire en place reste utilisable.
    */
   updateYtdlp(
     onProgress?: (p: EnsureProgress) => void,
     channel: 'stable' | 'nightly' = 'stable'
   ): Promise<string | null> {
     // Dédoublonné : la mise à jour automatique du démarrage et le bouton des
-    // réglages lançaient deux `yt-dlp -U` concurrents sur le même fichier.
+    // réglages travailleraient sinon sur le même fichier.
     return this.shared('ytdlp-update', onProgress, async (emit) => {
       await this.prepareDir()
       await this.restoreYtdlpBackup()
 
-      const before = await this.ytdlpVersion()
-      if (before !== null) {
-        const updated = await this.selfUpdateYtdlp(channel)
-        if (updated !== null) {
-          if (updated !== before) this.logger?.info('binaires', `yt-dlp ${before} → ${updated}`)
-          return updated
+      const asset = YTDLP_ASSET[this.platform]
+      const published = await this.publishedSha256(
+        `${ytdlpReleaseUrl(channel)}/SHA2-256SUMS`,
+        asset
+      )
+      if (this.hasYtdlp()) {
+        if (published === null) {
+          throw new Error('Mise à jour de yt-dlp impossible : GitHub ne répond pas. Réessayez plus tard.')
+        }
+        if ((await sha256File(this.ytdlpPath).catch(() => null)) === published) {
+          await this.discardStagedYtdlp()
+          return this.ytdlpVersion()
         }
       }
+      // Déjà prête, elle attend juste la fin des process en cours.
+      if (this.stagedYtdlp?.sha256 === published) return this.stagedYtdlp.version
 
-      // Repli : re-télécharger la dernière release du canal. Le nouveau fichier
-      // n'est mis en place qu'une fois vérifié, l'ancien n'est pas touché avant.
+      const before = await this.ytdlpVersion()
       try {
-        await this.installYtdlp(emit, channel)
+        const staged = await this.stageYtdlp(emit, channel)
+        await this.commitStagedYtdlp()
+        this.logger?.info(
+          'binaires',
+          this.stagedYtdlp
+            ? `yt-dlp ${staged.version} prêt, en attente de la fin des process en cours`
+            : `yt-dlp ${before ?? '?'} → ${staged.version} (${channel})`
+        )
+        return staged.version
       } catch (e) {
-        const current = await this.ytdlpVersion()
-        if (current === null) throw e
+        if (before === null) throw e
         this.logger?.warn('binaires', `mise à jour de yt-dlp abandonnée : ${message(e)}`)
         throw new Error(
           `Mise à jour de yt-dlp impossible : ${e instanceof Error ? e.message : String(e)} ` +
-            `La version actuelle (${current}) reste utilisable.`
+            `La version actuelle (${before}) reste utilisable.`
         )
       }
-      return this.ytdlpVersion()
     })
   }
 
@@ -456,53 +524,26 @@ export class BinaryManager {
     await rm(this.ytdlpBackupPath, { force: true }).catch(() => {})
   }
 
-  /**
-   * Mise à jour intégrée de yt-dlp (`-U`). Rend la version obtenue, ou null si
-   * elle a échoué — auquel cas le binaire d'avant est remis en place s'il a été
-   * abîmé (processus tué au milieu du remplacement, par exemple).
-   */
-  private async selfUpdateYtdlp(channel: 'stable' | 'nightly'): Promise<string | null> {
-    const args = channel === 'nightly' ? ['--update-to', 'nightly@latest'] : ['-U']
-    const backup = this.ytdlpBackupPath
-    const hasBackup = await copyFile(this.ytdlpPath, backup).then(
-      () => true,
-      () => false
-    )
-    try {
-      try {
-        await this.run(this.ytdlpPath, args, 120_000)
-      } catch (e) {
-        this.logger?.warn('binaires', `yt-dlp ${args.join(' ')} a échoué (${message(e)})`)
-        this.versions.delete(this.ytdlpPath)
-        if ((await this.ytdlpVersion()) === null && hasBackup) {
-          await this.replaceFile(backup, this.ytdlpPath, 'yt-dlp')
-          this.logger?.warn('binaires', 'yt-dlp restauré après une mise à jour interrompue')
-        }
-        return null
-      }
-      this.versions.delete(this.ytdlpPath)
-      const after = await this.ytdlpVersion()
-      if (after === null && hasBackup) {
-        await this.replaceFile(backup, this.ytdlpPath, 'yt-dlp')
-        this.logger?.warn('binaires', 'yt-dlp mis à jour inutilisable : version précédente restaurée')
-      }
-      return after
-    } catch (e) {
-      this.logger?.warn('binaires', `restauration de yt-dlp impossible : ${message(e)}`)
-      return null
-    } finally {
-      await rm(backup, { force: true }).catch(() => {})
-    }
+  private async installYtdlp(emit: ProgressListener, channel: 'stable' | 'nightly'): Promise<void> {
+    const staged = await this.stageYtdlp(emit, channel)
+    await this.commitStagedYtdlp()
+    this.logger?.info('binaires', `yt-dlp ${staged.version} installé (${channel})`)
   }
 
-  private installYtdlp(emit: ProgressListener, channel: 'stable' | 'nightly'): Promise<void> {
-    // Clé propre : l'installation initiale et le repli d'une mise à jour
-    // écrivent le même fichier temporaire.
+  /**
+   * Télécharge et contrôle yt-dlp à côté du binaire en place, sans y toucher.
+   * La première exécution d'un exe neuf peut être retenue longtemps par
+   * l'antivirus : elle a lieu ici, sans faire attendre l'utilisateur.
+   */
+  private stageYtdlp(emit: ProgressListener, channel: 'stable' | 'nightly'): Promise<StagedYtdlp> {
+    // Clé propre : l'installation initiale et une mise à jour écrivent le même
+    // fichier temporaire.
     return this.shared('ytdlp-install', emit, async (progress) => {
       const asset = YTDLP_ASSET[this.platform]
-      const base = `https://github.com/${YTDLP_REPO[channel]}/releases/latest/download`
-      // Téléchargé à côté, avec une extension exécutable pour le contrôle.
-      const candidate = join(this.binDir, this.platform === 'win' ? 'yt-dlp.new.exe' : 'yt-dlp.new')
+      const base = ytdlpReleaseUrl(channel)
+      const candidate = this.ytdlpCandidatePath
+      // Le fichier va être réécrit : plus question de le mettre en place d'ici là.
+      this.stagedYtdlp = null
       try {
         await downloadFile(
           `${base}/${asset}`,
@@ -516,13 +557,67 @@ export class BinaryManager {
         )
         if (this.platform !== 'win') await chmod(candidate, 0o755)
         const version = await this.probe(candidate, ['--version'], 'yt-dlp')
-        await this.replaceFile(candidate, this.ytdlpPath, 'yt-dlp')
-        this.logger?.info('binaires', `yt-dlp ${version} installé (${channel})`)
-      } finally {
+        const staged = { path: candidate, version, sha256: await sha256File(candidate) }
+        this.stagedYtdlp = staged
+        progress({ binary: 'yt-dlp', phase: 'done' })
+        return staged
+      } catch (e) {
         await rm(candidate, { force: true }).catch(() => {})
+        throw e
       }
-      progress({ binary: 'yt-dlp', phase: 'done' })
     })
+  }
+
+  /** Abandonne une version préparée (ou le reste d'une session précédente). */
+  private async discardStagedYtdlp(): Promise<void> {
+    this.stagedYtdlp = null
+    await rm(this.ytdlpCandidatePath, { force: true }).catch(() => {})
+  }
+
+  /**
+   * Met en place la version préparée, si aucun process n'utilise yt-dlp : sinon
+   * c'est la dernière libération (acquireYtdlp) qui s'en charge. Seul le verrou
+   * posé par l'antivirus sur le fichier neuf justifie de réessayer.
+   */
+  private async commitStagedYtdlp(): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      const staged = this.stagedYtdlp
+      if (!staged || this.ytdlpUsers > 0) return
+      try {
+        this.swapYtdlp(staged.path)
+        this.stagedYtdlp = null
+        return
+      } catch (e) {
+        const fsError = describeFsError(e, 'yt-dlp')
+        if (fsError?.code !== 'locked' || attempt >= SWAP_ATTEMPTS) throw fsError ?? e
+        await sleep(300 * attempt)
+      }
+    }
+  }
+
+  /**
+   * Remplacement synchrone : aucun lancement de yt-dlp ne peut s'intercaler
+   * entre le contrôle du compteur et le changement de fichier. L'ancien exe est
+   * écarté en `.old` au cas où il serait encore retenu ; `prepareDir` balaie.
+   */
+  private swapYtdlp(src: string): void {
+    const dest = this.ytdlpPath
+    const aside = `${dest}.old-${Date.now()}`
+    const hadOld = existsSync(dest)
+    if (hadOld) renameSync(dest, aside)
+    try {
+      renameSync(src, dest)
+    } catch (e) {
+      if (hadOld) renameSync(aside, dest)
+      throw e
+    }
+    this.versions.delete(dest)
+    if (!hadOld) return
+    try {
+      rmSync(aside, { force: true })
+    } catch {
+      /* encore retenu : `prepareDir` le supprimera plus tard */
+    }
   }
 
   // ── ffmpeg / ffprobe ──
@@ -583,13 +678,21 @@ export class BinaryManager {
 
   /**
    * Décompresse une archive dans un dossier temporaire vidé au préalable.
-   * extract-zip refuse toute entrée qui sortirait du dossier cible (chemins
-   * « .. », liens) : rien ne peut être écrit ailleurs que dans `dir`.
+   *
+   * POURQUOI le tar de Windows (bsdtar) et non extract-zip : extract-zip écrit à
+   * travers les liens symboliques d'une archive (GHSA-7pqw-9j4j-h8q3), sans
+   * correctif publié. bsdtar refuse les chemins « .. » et les écritures à travers
+   * un lien : rien ne peut sortir de `dir`.
    */
   private async extractArchive(zipPath: string, dir: string, label: string): Promise<void> {
     try {
       await rm(dir, { recursive: true, force: true })
-      await extract(zipPath, { dir })
+      await mkdir(dir, { recursive: true })
+      const tar =
+        process.platform === 'win32'
+          ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe')
+          : 'tar'
+      await this.run(tar, ['-xf', zipPath, '-C', dir], EXTRACT_TIMEOUT_MS)
     } catch (e) {
       const fsError = describeFsError(e, label)
       if (fsError) throw fsError

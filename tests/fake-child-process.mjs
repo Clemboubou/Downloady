@@ -14,7 +14,8 @@ import { EventEmitter } from 'node:events'
 const etat = (globalThis.__fakeCP ??= {
   calls: [],
   stdoutReply: '{}',
-  spawnScript: { lines: [], exitCode: 0 }
+  spawnScript: { lines: [], exitCode: 0 },
+  execErrors: []
 })
 
 /** Historique de tous les appels : { fn, cmd, args, opts }. */
@@ -24,6 +25,12 @@ export function resetCalls() {
   etat.calls.length = 0
   etat.stdoutReply = '{}'
   etat.spawnScript = { lines: [], exitCode: 0 }
+  etat.execErrors = []
+}
+
+/** Fait échouer les prochains appels à execFile, avec ces textes sur stderr. */
+export function setExecErrors(stderrs) {
+  etat.execErrors = [...stderrs]
 }
 
 /** Réponse JSON que le faux execFile renverra (pour analyze()). */
@@ -69,7 +76,15 @@ export function execFile(cmd, args, opts, cb) {
 // promisify(execFile) lit ce symbole pour renvoyer { stdout, stderr } au lieu d'un seul argument.
 execFile[Symbol.for('nodejs.util.promisify.custom')] = (cmd, args, opts) => {
   etat.calls.push({ fn: 'execFile', cmd, args, opts })
+  const stderr = etat.execErrors.shift()
+  if (stderr !== undefined) return Promise.reject(Object.assign(new Error('échec'), { stderr, code: 1 }))
   return Promise.resolve({ stdout: etat.stdoutReply, stderr: '' })
 }
 
-export default { spawn, execFile }
+/** Présent pour la compilation de MediaEditor ; aucun test ne le déclenche. */
+export function execFileSync(cmd, args) {
+  etat.calls.push({ cmd, args })
+  return ''
+}
+
+export default { spawn, execFile, execFileSync }

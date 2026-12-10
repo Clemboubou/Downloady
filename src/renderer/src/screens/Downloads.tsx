@@ -295,9 +295,10 @@ const Row = memo(function Row({ id }: { id: string }): React.JSX.Element | null 
             <IconButton icon={Play} label={t('resume')} onClick={() => resume(item.id)} />
           )}
           {/* Une conversion/découpe ne se relance pas par yt-dlp : la file l'ignore. */}
-          {item.status === 'error' && item.actionType !== 'convert' && item.actionType !== 'trim' && (
-            <IconButton icon={RotateCcw} label={t('retry')} onClick={() => retry(item.id)} />
-          )}
+          {item.status === 'error' &&
+            !['convert', 'trim', 'compress'].includes(item.actionType) && (
+              <IconButton icon={RotateCcw} label={t('retry')} onClick={() => retry(item.id)} />
+            )}
           {item.status === 'completed' && item.filePath && (
             <IconButton
               icon={ExternalLink}

@@ -38,8 +38,9 @@ for (const d of [BUILD_DIR, LOGS_DIR, TMP_DIR]) mkdirSync(d, { recursive: true }
  * @param {string} relSrc  chemin relatif depuis la racine du projet
  * @param {string} outName nom du fichier produit dans .build/
  * @param {boolean} fakeChildProcess remplace `child_process` par nos espions (tests unitaires)
+ * @param {boolean} fakeElectron remplace `electron` par un double (services qui lisent `app`)
  */
-export function build(relSrc, outName, fakeChildProcess = false) {
+export function build(relSrc, outName, fakeChildProcess = false, fakeElectron = false) {
   const out = join(BUILD_DIR, outName)
   const args = [
     join(PROJECT_DIR, relSrc),
@@ -55,6 +56,7 @@ export function build(relSrc, outName, fakeChildProcess = false) {
     // L'alias ne doit pas être traité comme un paquet externe, sinon esbuild ne l'inline pas.
     args.push('--external:node:*')
   }
+  if (fakeElectron) args.push(`--alias:electron=${join(TESTS_DIR, 'fake-electron.mjs')}`)
   execFileSync(ESBUILD, args, { stdio: 'pipe' })
   return out
 }

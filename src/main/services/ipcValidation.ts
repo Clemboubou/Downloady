@@ -1,4 +1,5 @@
 import type { ConvertTarget, DownloadRequest, TrimRequest } from '../../shared/ipc'
+import { COMPRESS_MIN_BYTES } from '../../shared/compress'
 
 /**
  * Validation des arguments reçus du renderer (V2).
@@ -75,6 +76,12 @@ export function asTrimRequest(v: unknown): TrimRequest | null {
   return { start, end, fadeIn, fadeOut }
 }
 
+/** Taille visée d'une compression, en octets (de 1 Mo à 100 To). */
+export function asCompressTarget(v: unknown): number | null {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return null
+  return v >= COMPRESS_MIN_BYTES && v <= 1e14 ? Math.floor(v) : null
+}
+
 /**
  * Requête de téléchargement venant de l'UI.
  *
@@ -111,11 +118,21 @@ export function asDownloadRequest(v: unknown): DownloadRequest | null {
     subtitleLang = v.subtitleLang
   }
 
+  // Valeur de « --download-sections *début-fin » : deux nombres de secondes, le
+  // second après le premier. Toute autre forme (« 10:00-20:00 », option) est refusée.
+  let section: string | null = null
+  if (v.section !== null && v.section !== undefined && v.section !== '') {
+    const m =
+      typeof v.section === 'string' ? /^(\d{1,6}(?:\.\d{1,3})?)-(\d{1,6}(?:\.\d{1,3})?)$/.exec(v.section) : null
+    if (!m || Number(m[2]) <= Number(m[1])) return null
+    section = m[0]
+  }
+
   const title = asText(v.title, 500)?.trim() || url
   // La miniature est affichée par le renderer (<img>) : seules les URL web passent.
   const thumbnail = asHttpUrl(v.thumbnail)
 
-  return { url, title, thumbnail, formatSelector, ext, actionType, subtitleLang }
+  return { url, title, thumbnail, formatSelector, ext, actionType, subtitleLang, section }
 }
 
 /**

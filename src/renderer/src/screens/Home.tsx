@@ -27,6 +27,7 @@ import {
   expectedExt,
   needsH264Transcode
 } from '../../../shared/formats'
+import { buildSection } from '../../../shared/section'
 
 type Kind = 'video' | 'audio'
 
@@ -160,6 +161,9 @@ export function Home(): React.JSX.Element {
   const [error, setError] = useState<string | null>(null)
   const [height, setHeight] = useState<number | null>(null)
   const [subtitle, setSubtitle] = useState<string>('')
+  /** Extrait demandé (saisie libre « 1:02:03 ») ; vide = depuis le début / jusqu'à la fin. */
+  const [cutStart, setCutStart] = useState('')
+  const [cutEnd, setCutEnd] = useState('')
   const [showOptions, setShowOptions] = useState(false)
   const [busy, setBusy] = useState<Kind | null>(null)
   const [added, setAdded] = useState(false)
@@ -195,10 +199,12 @@ export function Home(): React.JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingExtractUrl])
 
-  // Une réponse arrivant après le démontage ne doit plus rien écrire.
+  // Une réponse arrivant après le démontage ne doit plus rien écrire : autant
+  // arrêter yt-dlp, son résultat serait jeté.
   useEffect(
     () => () => {
       runId.current++
+      void window.downloady.extract.cancel()
     },
     []
   )
@@ -219,6 +225,8 @@ export function Home(): React.JSX.Element {
       setInvalid(true)
       return
     }
+    // Une nouvelle analyse remplace la précédente : celle-ci ne sert plus à rien.
+    if (analyzing) void window.downloady.extract.cancel('home')
     const id = ++runId.current
     lastTarget.current = { raw: target, wholePlaylist }
     lastSession = null
@@ -257,7 +265,10 @@ export function Home(): React.JSX.Element {
         setInfo(found)
         setHeight(null)
         setSubtitle('')
-        setShowOptions(false)
+        setCutStart('')
+        setCutEnd('')
+        // Une VOD Twitch dure des heures : le choix de l'extrait est montré d'emblée.
+        setShowOptions(found.extractor === 'TwitchVod')
       }
       setSourceUrl(target)
       lastSession = { url: target, info: found, playlist: list }
@@ -272,13 +283,11 @@ export function Home(): React.JSX.Element {
     }
   }
 
-  /**
-   * Annulation visuelle : yt-dlp finit son analyse côté main (aucun canal ne
-   * permet de la tuer), mais sa réponse est ignorée et l'écran est rendu.
-   */
+  /** Arrête yt-dlp côté main ; son rejet (« Analyse annulée ») est ignoré ici. */
   const cancel = (): void => {
     runId.current++
     setAnalyzing(false)
+    void window.downloady.extract.cancel('home')
   }
 
   const clear = (): void => {
@@ -336,6 +345,12 @@ export function Home(): React.JSX.Element {
 
   const download = async (kind: Kind): Promise<void> => {
     if (!info || busy) return
+    const section = buildSection(cutStart, cutEnd, info.duration)
+    if (section === undefined) {
+      setShowOptions(true)
+      setDownloadError(t('section_invalid'))
+      return
+    }
     const req: DownloadRequest = {
       url: info.webpageUrl,
       title: info.title,
@@ -344,7 +359,8 @@ export function Home(): React.JSX.Element {
         kind === 'audio' ? buildAudioSelector(profile) : buildVideoSelector(profile, height),
       ext: expectedExt(kind, profile, audioFormat, container),
       actionType: kind,
-      subtitleLang: subtitle || null
+      subtitleLang: subtitle || null,
+      section
     }
     setBusy(kind)
     setDownloadError(null)
@@ -366,7 +382,12 @@ export function Home(): React.JSX.Element {
   /** Ce que produira le bouton : `mp4 · 1080p · ≈ 120 Mo`. */
   const outputDetail = (kind: Kind): string => {
     const ext = expectedExt(kind, profile, audioFormat, container)
-    const size = kind === 'audio' ? summary?.audioSize : summary?.videoSize(height)
+    // La taille estimée vaut pour le média entier : sans objet pour un extrait.
+    const size = cutStart.trim() || cutEnd.trim()
+      ? null
+      : kind === 'audio'
+        ? summary?.audioSize
+        : summary?.videoSize(height)
     const shownHeight = kind === 'video' ? (height ?? summary?.autoHeight) : null
     return [
       ext === 'auto' ? t('ext_native') : ext,
@@ -645,6 +666,38 @@ export function Home(): React.JSX.Element {
                 {needsH264Transcode(profile, height) && (
                   <p className="text-xs text-muted-foreground">{t('transcode_note')}</p>
                 )}
+
+                {info.duration ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span id="home-cut" className="w-24 shrink-0 text-sm text-muted-foreground">
+                      {t('cut')}
+                    </span>
+                    <div
+                      role="group"
+                      aria-labelledby="home-cut"
+                      className="flex flex-wrap items-center gap-2"
+                    >
+                      <input
+                        value={cutStart}
+                        onChange={(e) => setCutStart(e.target.value)}
+                        placeholder={t('cut_start')}
+                        aria-label={t('cut_start')}
+                        spellCheck={false}
+                        className={cn(fieldClass, 'w-28 tabular-nums')}
+                      />
+                      <span className="text-sm text-muted-foreground">{t('cut_to')}</span>
+                      <input
+                        value={cutEnd}
+                        onChange={(e) => setCutEnd(e.target.value)}
+                        placeholder={formatDuration(info.duration)}
+                        aria-label={t('cut_end')}
+                        spellCheck={false}
+                        className={cn(fieldClass, 'w-28 tabular-nums')}
+                      />
+                      <span className="text-xs text-muted-foreground">{t('cut_hint')}</span>
+                    </div>
+                  </div>
+                ) : null}
 
                 {info.subtitles.length > 0 && (
                   <div className="flex items-center gap-2">

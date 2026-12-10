@@ -20,16 +20,19 @@ requêtes réseau servent à l'extraction et au téléchargement des médias.
 - **Téléchargement** : file d'attente durable (SQLite/WAL), concurrence configurable, pause/reprise
   (`-c`), progression temps réel, reprise auto des échecs.
 - **Robustesse YouTube** : cascade de clients (`tv`, `mweb`…), Deno pour nsig, mise à jour yt-dlp
-  (stable/nightly), classification d'erreurs.
+  (stable/nightly, préparée à côté et appliquée quand aucun process ne l'utilise), classification
+  d'erreurs.
 - **En masse (bulk)** : multi-URL, import CSV/TXT, développement de playlist.
-- **Édition** : conversion MP3, découpe avec fondus (ffmpeg).
-- **Confort** : thème clair/sombre, 19 langues (i18n), deep-link `downloady://process?url=…`,
+- **Édition** : conversion MP3, découpe avec fondus, compression AV1 sous une taille visée (un encodeur par
+  CCD, décodage NVDEC), y compris pour un fichier choisi sur le disque (ffmpeg).
+- **Confort** : thème clair/sombre, français et anglais, deep-link `downloady://process?url=…`,
   mises à jour applicatives (electron-updater).
 
 ## Développement
 
 ```bash
 npm install --legacy-peer-deps
+node node_modules/electron/install.js  # binaire Electron : npm install ne le télécharge pas
 npm run dev          # lance l'app en développement
 npm run typecheck    # vérification TypeScript (node + web)
 npm run build        # build de production (out/)

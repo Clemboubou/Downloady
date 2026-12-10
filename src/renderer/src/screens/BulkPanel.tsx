@@ -127,10 +127,11 @@ export function BulkPanel(): React.JSX.Element {
     void run(urls)
   }
 
-  /** Les analyses déjà parties finissent côté main ; leurs lignes en attente sont retirées. */
+  /** Arrête les analyses en cours côté main ; leurs lignes en attente sont retirées. */
   const cancel = (): void => {
     runId.current++
     setProgress(null)
+    void window.downloady.extract.cancel('bulk')
     setRows((rs) => rs.filter((r) => r.status !== 'pending'))
   }
 
@@ -170,7 +171,7 @@ export function BulkPanel(): React.JSX.Element {
     setExpanding(true)
     setMessage(null)
     try {
-      const res = await window.downloady.extract.expandPlaylist(target)
+      const res = await window.downloady.extract.expandPlaylist(target, 'bulk')
       const urls = res.entries.flatMap((en) => normalizeUrl(en.url) ?? [])
       if (urls.length === 0) {
         setMessage(t('playlist_empty'))

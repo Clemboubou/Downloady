@@ -31,7 +31,8 @@ const binReel = {
   dir: BIN_DIR,
   ffmpegDir: BIN_DIR,
   ffmpegPath: FFMPEG,
-  ytdlpPath: join(BIN_DIR, 'yt-dlp.exe')
+  ytdlpPath: join(BIN_DIR, 'yt-dlp.exe'),
+  acquireYtdlp: () => () => {}
 }
 /** Réglages par défaut de l'app : profil « compatible montage », audio en MP3. */
 const settingsReels = {

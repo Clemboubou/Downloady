@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
 import type {
+  AnalyzeScope,
   BinaryStatus,
   BulkAnalyzeResult,
   ConvertTarget,
@@ -44,6 +45,7 @@ const api = {
   },
   binaries: {
     status: (): Promise<BinaryStatus[]> => ipcRenderer.invoke(IpcChannels.BIN_STATUS),
+    ready: (): Promise<boolean> => ipcRenderer.invoke(IpcChannels.BIN_READY),
     ensure: (): Promise<BinaryStatus[]> => ipcRenderer.invoke(IpcChannels.BIN_ENSURE),
     updateYtdlp: (): Promise<string | null> => ipcRenderer.invoke(IpcChannels.BIN_UPDATE_YTDLP)
   },
@@ -56,8 +58,11 @@ const api = {
     analyze: (url: string): Promise<MediaInfo> => ipcRenderer.invoke(IpcChannels.ANALYZE_URL, url),
     analyzeBulk: (urls: string[]): Promise<BulkAnalyzeResult[]> =>
       ipcRenderer.invoke(IpcChannels.ANALYZE_BULK, urls),
-    expandPlaylist: (url: string): Promise<PlaylistExpansion> =>
-      ipcRenderer.invoke(IpcChannels.EXPAND_PLAYLIST, url)
+    expandPlaylist: (url: string, scope: AnalyzeScope = 'home'): Promise<PlaylistExpansion> =>
+      ipcRenderer.invoke(IpcChannels.EXPAND_PLAYLIST, url, scope),
+    /** Sans portée : toutes les analyses en cours. */
+    cancel: (scope?: AnalyzeScope): Promise<void> =>
+      ipcRenderer.invoke(IpcChannels.ANALYZE_CANCEL, scope)
   },
   downloads: {
     start: (req: DownloadRequest): Promise<DownloadItem> =>
@@ -82,6 +87,11 @@ const api = {
       ipcRenderer.invoke(IpcChannels.MEDIA_CONVERT, id, target),
     trim: (id: string, opts: TrimRequest): Promise<DownloadItem> =>
       ipcRenderer.invoke(IpcChannels.MEDIA_TRIM, id, opts),
+    /** Compresse sous une taille en octets ; crée une NOUVELLE ligne, l'original est conservé. */
+    compress: (id: string, targetBytes: number): Promise<DownloadItem> =>
+      ipcRenderer.invoke(IpcChannels.MEDIA_COMPRESS, id, targetBytes),
+    /** Ouvre le sélecteur de fichier ; null si l'utilisateur annule. */
+    addFile: (): Promise<DownloadItem | null> => ipcRenderer.invoke(IpcChannels.MEDIA_ADD_FILE),
     probe: (id: string): Promise<MediaProbe | null> =>
       ipcRenderer.invoke(IpcChannels.MEDIA_PROBE, id),
     /** Envoie le fichier à la corbeille et retire la ligne de la base. */

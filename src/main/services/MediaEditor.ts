@@ -3,11 +3,16 @@ import { stat } from 'fs/promises'
 import { execFile, execFileSync } from 'child_process'
 import { join, parse } from 'path'
 import { randomUUID } from 'crypto'
+import { pathToFileURL } from 'url'
 import type { DownloadsDB } from './DownloadsDB'
 import type { BinaryManager } from './BinaryManager'
 import type { FFmpeg, FFmpegHandlers, TrimOptions, TrimTarget } from './FFmpeg'
 import type { Logger } from './Logger'
 import type { ConvertTarget, DownloadItem, MediaProbe } from '../../shared/ipc'
+import { planCompression } from '../../shared/compress'
+
+/** Nouveaux essais si le fichier dépasse la taille visée (le débit réel peut déraper). */
+const COMPRESS_REESSAIS = 2
 
 /** Conteneurs déjà importables en montage : inutile de les réencoder. */
 const SAFE_VIDEO_EXT = new Set(['mp4', 'mov', 'm4v'])
@@ -346,6 +351,126 @@ export class MediaEditor {
 
   convertToMp3(sourceId: string): Promise<DownloadItem> {
     return this.convert(sourceId, 'mp3')
+  }
+
+  /**
+   * Ajoute à la médiathèque un fichier choisi dans la boîte de dialogue du main.
+   * Le chemin ne vient jamais du renderer : ce fichier devient ouvrable et
+   * supprimable depuis l'interface, comme un téléchargement.
+   */
+  addFile(chemin: string): DownloadItem {
+    if (!statSync(chemin).isFile()) throw new Error('Ce chemin n’est pas un fichier')
+    const connu = this.db
+      .all()
+      .find(
+        (i) => i.status === 'completed' && i.filePath?.toLowerCase() === chemin.toLowerCase()
+      )
+    if (connu) return connu
+
+    const p = parse(chemin)
+    const id = randomUUID().slice(0, 12)
+    this.db.insert({
+      id,
+      url: pathToFileURL(chemin).href,
+      title: p.name,
+      thumbnail: null,
+      ext: p.ext.slice(1).toLowerCase(),
+      formatSelector: '',
+      actionType: 'import',
+      subtitleLang: null,
+      status: 'processing',
+      progress: 100,
+      downloadedBytes: 0,
+      totalBytes: null,
+      speed: null,
+      eta: null,
+      filePath: null,
+      errorMessage: null,
+      createdAt: Date.now()
+    })
+    this.db.setCompleted(id, chemin)
+    const ligne = this.db.get(id)
+    if (!ligne) throw new Error('Ajout du fichier impossible')
+    this.onUpdated(ligne)
+    return ligne
+  }
+
+  /**
+   * Compresse une vidéo sous une taille visée. Nouvelle ligne, original conservé.
+   * La taille est un plafond : le débit de l'encodeur peut dépasser sa consigne,
+   * le fichier produit est donc mesuré, et réencodé plus bas s'il déborde.
+   */
+  async compress(sourceId: string, targetBytes: number): Promise<DownloadItem> {
+    const source = this.sourceValide(sourceId)
+    const entree = source.filePath
+    const analyse = await this.sonder(entree)
+    const infos = analyse?.infos
+    if (!infos?.vcodec || !infos.width || !infos.height) {
+      throw new Error('Aucune piste vidéo lisible dans ce fichier')
+    }
+    if (!infos.durationSec) throw new Error('Durée du fichier illisible')
+    if (statSync(entree).size <= targetBytes) {
+      throw new Error('Le fichier est déjà sous cette taille')
+    }
+    const plan = planCompression(
+      {
+        durationSec: infos.durationSec,
+        width: infos.width,
+        height: infos.height,
+        fps: infos.fps,
+        hasAudio: infos.acodec !== null
+      },
+      targetBytes
+    )
+    if (!plan) throw new Error('Taille visée trop petite pour cette durée')
+
+    const p = parse(entree)
+    const sortie = cheminLibre(p.dir, `${p.name}_compresse`, 'mp4')
+    const row = this.newRow(source, 'mp4', '(compressé)', 'compress')
+    this.lancer(row.id, sortie, (temporaire, fin) => {
+      const encoder = (videoKbps: number, reste: number): void => {
+        this.ffmpeg.compress(
+          row.id,
+          entree,
+          temporaire,
+          {
+            videoKbps,
+            audioKbps: plan.audioKbps,
+            scaleHeight: plan.scaleHeight,
+            fps: infos.fps,
+            durationSec: infos.durationSec as number,
+            dixBits: /^p01[02]|p1[02](le|be)$/.test(analyse?.pixFmt ?? '')
+          },
+          {
+            ...fin,
+            onDone: () => {
+              let taille: number
+              try {
+                taille = statSync(temporaire).size
+              } catch {
+                fin.onDone()
+                return
+              }
+              // Ligne annulée pendant la fin de l'encodage : fin.onDone nettoie.
+              if (taille <= targetBytes || !this.db.get(row.id)) {
+                fin.onDone()
+                return
+              }
+              if (reste === 0) {
+                this.logger?.warn('media', `taille visée dépassée : ${taille} > ${targetBytes}`)
+                fin.onDone()
+                return
+              }
+              const suivant = Math.floor(videoKbps * (targetBytes / taille) * 0.97)
+              this.logger?.info('media', `${taille} > ${targetBytes} : nouvel essai à ${suivant} kb/s`)
+              encoder(suivant, reste - 1)
+            }
+          }
+        )
+      }
+      encoder(plan.videoKbps, COMPRESS_REESSAIS)
+    })
+    return row
   }
 
   /**

@@ -5,6 +5,9 @@
 import type { AudioFormat, MediaProfile, VideoContainer } from './formats'
 
 /** Canaux invoke (requête → réponse). */
+/** Écran à l'origine d'une analyse : « Annuler » n'arrête que les siennes. */
+export type AnalyzeScope = 'home' | 'bulk'
+
 export const IpcChannels = {
   // App / fenêtre
   GET_APP_VERSION: 'app:get-version',
@@ -22,6 +25,7 @@ export const IpcChannels = {
 
   // Binaires (yt-dlp / ffmpeg)
   BIN_STATUS: 'bin:status',
+  BIN_READY: 'bin:ready',
   BIN_ENSURE: 'bin:ensure',
   BIN_UPDATE_YTDLP: 'bin:update-ytdlp',
 
@@ -33,6 +37,7 @@ export const IpcChannels = {
   ANALYZE_URL: 'extract:analyze',
   ANALYZE_BULK: 'extract:analyze-bulk',
   EXPAND_PLAYLIST: 'extract:expand-playlist',
+  ANALYZE_CANCEL: 'extract:cancel',
   DOWNLOAD_START: 'download:start',
   DOWNLOAD_PAUSE: 'download:pause',
   DOWNLOAD_RESUME: 'download:resume',
@@ -49,6 +54,8 @@ export const IpcChannels = {
   MEDIA_CONVERT_MP3: 'media:convert-mp3',
   MEDIA_CONVERT: 'media:convert',
   MEDIA_TRIM: 'media:trim',
+  MEDIA_COMPRESS: 'media:compress',
+  MEDIA_ADD_FILE: 'media:add-file',
   MEDIA_PROBE: 'media:probe',
   MEDIA_DELETE: 'media:delete',
 
@@ -254,6 +261,11 @@ export interface DownloadRequest {
   /** Type d'action (merge vidéo+audio, audio seul, etc.). */
   actionType: 'video' | 'audio' | 'progressive'
   subtitleLang: string | null
+  /**
+   * Extrait à télécharger, « début-fin » en secondes (ex. "3600-5400"). Absent
+   * ou null = média entier. Pensé pour les VOD Twitch de plusieurs heures.
+   */
+  section?: string | null
   /** Fichier cookies Netscape (session navigateur) — optionnel. */
   cookieFile?: string | null
   /** User-Agent à utiliser (cohérent avec les cookies) — optionnel. */
@@ -278,6 +290,8 @@ export interface DownloadItem {
   formatSelector: string
   actionType: string
   subtitleLang: string | null
+  /** Extrait « début-fin » en secondes ; null = média entier. */
+  section?: string | null
   status: DownloadStatus
   progress: number
   downloadedBytes: number

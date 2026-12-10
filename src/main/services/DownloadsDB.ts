@@ -66,6 +66,17 @@ const MIGRATIONS: Array<(db: DatabaseSync) => void> = [
     )
     if (!colonnes.has('completedAt')) db.exec(`ALTER TABLE downloads ADD COLUMN completedAt INTEGER`)
     if (!colonnes.has('tempPaths')) db.exec(`ALTER TABLE downloads ADD COLUMN tempPaths TEXT`)
+  },
+
+  // v4 — extrait demandé (`section`, « début-fin » en secondes) : il doit
+  // survivre à une pause, une reprise et un redémarrage de l'appli.
+  (db) => {
+    const colonnes = new Set(
+      (db.prepare(`PRAGMA table_info(downloads)`).all() as Array<{ name: string }>).map((c) =>
+        String(c.name)
+      )
+    )
+    if (!colonnes.has('section')) db.exec(`ALTER TABLE downloads ADD COLUMN section TEXT`)
   }
 ]
 
@@ -213,7 +224,7 @@ export class DownloadsDB {
     const interrompu = `status IN ('downloading','processing')`
     // Une ligne d'édition se reconnaît à son actionType, ou à défaut à son
     // sélecteur vide (lignes créées avant l'ajout de ces types).
-    const edition = `(actionType IN ('convert','trim') OR formatSelector = '')`
+    const edition = `(actionType IN ('convert','trim','compress') OR formatSelector = '')`
 
     const edits = this.db
       .prepare(
@@ -271,6 +282,7 @@ export class DownloadsDB {
       formatSelector: r.formatSelector,
       actionType: r.actionType,
       subtitleLang: r.subtitleLang ?? null,
+      section: r.section ?? null,
       status: r.status as DownloadStatus,
       progress: r.progress ?? 0,
       downloadedBytes: r.downloadedBytes ?? 0,
@@ -288,8 +300,8 @@ export class DownloadsDB {
     this.stmt(
       `INSERT INTO downloads
        (id,url,title,thumbnail,ext,formatSelector,actionType,subtitleLang,status,progress,
-        downloadedBytes,totalBytes,speed,eta,filePath,errorMessage,createdAt,completedAt)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+        downloadedBytes,totalBytes,speed,eta,filePath,errorMessage,createdAt,completedAt,section)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
     ).run(
       item.id,
       item.url,
@@ -308,7 +320,8 @@ export class DownloadsDB {
       item.filePath,
       item.errorMessage,
       item.createdAt,
-      item.completedAt ?? null
+      item.completedAt ?? null,
+      item.section ?? null
     )
   }
 

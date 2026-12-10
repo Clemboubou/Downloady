@@ -9,10 +9,12 @@ import {
   Music,
   Scissors,
   Search,
+  Shrink,
   X
 } from 'lucide-react'
 import { Button } from '@components/ui/button'
-import { cn, formatBytes, realExt } from '@lib/utils'
+import { cn, formatBytes, formatEta, realExt } from '@lib/utils'
+import { COMPRESS_MIN_BYTES, planCompression } from '../../../shared/compress'
 import { useDownloads } from '../stores/useDownloads'
 import { openFilePath, reportIpcError, showFilePath, useUI } from '../stores/useUI'
 import type { ConvertTarget, DownloadItem, MediaProbe } from '../../../shared/ipc'
@@ -324,6 +326,130 @@ function TrimModal({
   )
 }
 
+/** 1 Go si le fichier le dépasse largement, sinon la moitié de sa taille en Mo. */
+function tailleParDefaut(taille: number | null | undefined): { valeur: string; unite: 'mo' | 'go' } {
+  if (!taille || taille > 1.2e9) return { valeur: '1', unite: 'go' }
+  return { valeur: String(Math.max(1, Math.round(taille / 2e6))), unite: 'mo' }
+}
+
+function CompressModal({
+  item,
+  probe,
+  onClose
+}: {
+  item: DownloadItem
+  probe: ProbeState
+  onClose: () => void
+}): React.JSX.Element {
+  const { t } = useTranslation('files')
+  const [defaut] = useState(() => tailleParDefaut(probe?.sizeBytes))
+  const [valeur, setValeur] = useState(defaut.valeur)
+  const [unite, setUnite] = useState(defaut.unite)
+
+  const nombre = Number(valeur.trim().replace(',', '.'))
+  const cible = Number.isFinite(nombre) ? nombre * (unite === 'go' ? 1e9 : 1e6) : 0
+  const lisible = !!(probe?.vcodec && probe.width && probe.height && probe.durationSec)
+  const plan =
+    lisible && probe
+      ? planCompression(
+          {
+            durationSec: probe.durationSec as number,
+            width: probe.width as number,
+            height: probe.height as number,
+            fps: probe.fps,
+            hasAudio: probe.acodec !== null
+          },
+          cible
+        )
+      : null
+
+  let error: string | null = null
+  if (probe !== undefined && !lisible) error = t('err_compress_probe')
+  else if (cible < COMPRESS_MIN_BYTES) error = t('err_compress_size')
+  else if (probe?.sizeBytes && cible >= probe.sizeBytes) error = t('err_compress_bigger')
+  else if (lisible && !plan) error = t('err_compress_small')
+
+  const valid = error === null && plan !== null
+  const run = (): void => {
+    if (!valid) return
+    window.downloady.media.compress(item.id, cible).catch((e) => reportIpcError(t('err_compress'), e))
+    onClose()
+  }
+
+  const source = probe
+    ? [
+        probe.sizeBytes ? formatBytes(probe.sizeBytes) : null,
+        probe.durationSec ? formatTime(Math.round(probe.durationSec)) : null,
+        probe.height ? `${probe.height}p` : null
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : ''
+
+  return (
+    <Modal title={t('compress')} onClose={onClose}>
+      <p className="truncate text-sm" title={item.title}>
+        {item.title}
+      </p>
+      <p className="mb-4 min-h-4 text-xs text-muted-foreground">
+        {probe === undefined ? t('info_loading') : source}
+      </p>
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          run()
+        }}
+      >
+        <div className="flex items-end gap-2">
+          <label className="flex flex-1 flex-col gap-1 text-xs text-muted-foreground">
+            {t('compress_target')}
+            <input
+              autoFocus
+              inputMode="decimal"
+              className={cn(FIELD, 'w-full')}
+              value={valeur}
+              onChange={(e) => setValeur(e.target.value)}
+            />
+          </label>
+          <select
+            aria-label={t('compress_unit')}
+            className={FIELD}
+            value={unite}
+            onChange={(e) => setUnite(e.target.value as 'mo' | 'go')}
+          >
+            <option value="mo">Mo</option>
+            <option value="go">Go</option>
+          </select>
+        </div>
+
+        <p
+          className={cn('mt-3 min-h-4 text-xs', error ? 'text-destructive' : 'text-muted-foreground')}
+          role={error ? 'alert' : undefined}
+        >
+          {error ??
+            (plan
+              ? t('compress_result', {
+                  height: plan.height,
+                  rate: (plan.videoKbps / 1000).toFixed(1)
+                })
+              : '')}
+        </p>
+        <p className="mt-1 text-xs text-muted-foreground">{t('compress_note')}</p>
+
+        <div className="mt-4 flex justify-end gap-2">
+          <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+            {t('cancel')}
+          </Button>
+          <Button type="submit" size="sm" disabled={!valid}>
+            {t('compress')}
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
 function DeleteModal({
   item,
   onClose,
@@ -515,7 +641,13 @@ function JobRow({ item }: { item: DownloadItem }): React.JSX.Element {
   const { t } = useTranslation('files')
   const cancel = useDownloads((s) => s.cancel)
   const failed = item.status === 'error'
-  const label = item.actionType === 'trim' ? t('job_trim') : t('job_convert')
+  const label =
+    item.actionType === 'trim'
+      ? t('job_trim')
+      : item.actionType === 'compress'
+        ? t('job_compress')
+        : t('job_convert')
+  const eta = formatEta(item.eta)
   const pct = Math.max(0, Math.min(100, item.progress))
   // Annonce vocale par paliers de 10 % : pas une lecture à chaque pour cent.
   const step = Math.floor(pct / 10) * 10
@@ -551,6 +683,7 @@ function JobRow({ item }: { item: DownloadItem }): React.JSX.Element {
               {pct === 0 && <LoaderCircle {...ICON} className="h-4 w-4 animate-spin" />}
               {label}
               {pct > 0 ? ` ${Math.round(pct)} %` : '…'}
+              {eta && ` · ${eta}`}
             </span>
             <span className="sr-only" aria-live="polite">
               {step > 0 ? `${label} ${step} %` : ''}
@@ -575,12 +708,14 @@ function FileRow({
   item,
   probe,
   onTrim,
+  onCompress,
   onDelete,
   onConvert
 }: {
   item: DownloadItem
   probe: ProbeState
   onTrim: () => void
+  onCompress: () => void
   onDelete: () => void
   onConvert: (target: ConvertTarget) => void
 }): React.JSX.Element {
@@ -689,6 +824,17 @@ function FileRow({
               >
                 <Scissors {...ICON} />
               </Button>
+              {kind === 'video' && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  title={t('compress')}
+                  aria-label={t('compress')}
+                  onClick={onCompress}
+                >
+                  <Shrink {...ICON} />
+                </Button>
+              )}
               <div className="relative">
                 <Button
                   variant="ghost"
@@ -770,6 +916,7 @@ export function MyFiles(): React.JSX.Element {
   const [kindFilter, setKindFilter] = useState<KindFilter>('all')
   const [sort, setSort] = useState<SortKey>('date')
   const [trimItem, setTrimItem] = useState<DownloadItem | null>(null)
+  const [compressItem, setCompressItem] = useState<DownloadItem | null>(null)
   const [deleteItem, setDeleteItem] = useState<DownloadItem | null>(null)
 
   const library = useMemo(() => items.filter((i) => i.status === 'completed' && i.filePath), [items])
@@ -779,7 +926,7 @@ export function MyFiles(): React.JSX.Element {
     () =>
       items.filter(
         (i) =>
-          (i.actionType === 'convert' || i.actionType === 'trim') &&
+          (i.actionType === 'convert' || i.actionType === 'trim' || i.actionType === 'compress') &&
           (i.status === 'processing' || i.status === 'error')
       ),
     [items]
@@ -819,6 +966,15 @@ export function MyFiles(): React.JSX.Element {
     )
   }
 
+  const pickFile = (): void => {
+    window.downloady.media.addFile().then(
+      (item) => {
+        if (item) setCompressItem(item)
+      },
+      (e) => reportIpcError(t('err_add_file'), e)
+    )
+  }
+
   const openFolder = (): void => {
     window.downloady.system.openDownloadDir().then(
       (erreur) => {
@@ -838,9 +994,14 @@ export function MyFiles(): React.JSX.Element {
     <div className="w-full max-w-[52rem] pb-8">
       <div className="mb-5 flex items-center justify-between gap-4">
         <h1 className="text-xl">{t('title')}</h1>
-        <Button variant="outline" title={t('open_folder_title')} onClick={openFolder}>
-          <FolderOpen {...ICON} /> {t('open_folder')}
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" onClick={pickFile}>
+            <Shrink {...ICON} /> {t('compress_file')}
+          </Button>
+          <Button variant="outline" title={t('open_folder_title')} onClick={openFolder}>
+            <FolderOpen {...ICON} /> {t('open_folder')}
+          </Button>
+        </div>
       </div>
 
       {library.length > 0 && (
@@ -944,6 +1105,7 @@ export function MyFiles(): React.JSX.Element {
               item={item}
               probe={probes.has(item.id) ? probes.get(item.id) : undefined}
               onTrim={() => setTrimItem(item)}
+              onCompress={() => setCompressItem(item)}
               onDelete={() => setDeleteItem(item)}
               onConvert={(target) => convert(item, target)}
             />
@@ -956,6 +1118,13 @@ export function MyFiles(): React.JSX.Element {
           item={trimItem}
           duration={probes.get(trimItem.id)?.durationSec ?? null}
           onClose={() => setTrimItem(null)}
+        />
+      )}
+      {compressItem && (
+        <CompressModal
+          item={compressItem}
+          probe={probes.has(compressItem.id) ? probes.get(compressItem.id) : undefined}
+          onClose={() => setCompressItem(null)}
         />
       )}
       {deleteItem && (

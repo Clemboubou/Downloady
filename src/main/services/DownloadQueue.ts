@@ -96,7 +96,12 @@ function newRuntime(partial: Partial<JobRuntime> = {}): JobRuntime {
  * « -f '' ». Même critère que DownloadsDB.reconcile.
  */
 function isEditRow(item: DownloadItem): boolean {
-  return item.actionType === 'convert' || item.actionType === 'trim' || !item.formatSelector
+  return (
+    item.actionType === 'convert' ||
+    item.actionType === 'trim' ||
+    item.actionType === 'compress' ||
+    !item.formatSelector
+  )
 }
 
 /**
@@ -162,6 +167,7 @@ export class DownloadQueue {
       formatSelector: req.formatSelector,
       actionType: req.actionType,
       subtitleLang: req.subtitleLang,
+      section: req.section ?? null,
       status: 'pending',
       progress: 0,
       downloadedBytes: 0,
@@ -450,6 +456,7 @@ export class DownloadQueue {
           mergeFormat,
           audioOnly: action === 'audio',
           subtitleLang: item.subtitleLang,
+          section: item.section ?? null,
           clientIndex: rt.clientIndex,
           cookieFile: rt.cookieFile,
           userAgent: rt.userAgent
@@ -678,6 +685,17 @@ export class DownloadQueue {
       rt.streamRetries += 1
       this.runtime.set(id, rt)
       this.logger?.info('file', `${item.title} — flux coupé (403), reprise ${rt.streamRetries}/${STREAM_RETRY_MAX}`)
+      this.db.setStatus(id, 'pending', null)
+      this.emitUpdated(id)
+      this.tick()
+      return
+    }
+
+    // yt-dlp mort avant d'avoir commencé : une seule relance, au même client.
+    if (kind === 'crash' && rt.streamRetries === 0) {
+      rt.streamRetries += 1
+      this.runtime.set(id, rt)
+      this.logger?.warn('file', `${item.title} — yt-dlp n'a pas démarré, nouvelle tentative`)
       this.db.setStatus(id, 'pending', null)
       this.emitUpdated(id)
       this.tick()

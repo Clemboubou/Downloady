@@ -192,17 +192,11 @@ function App(): React.JSX.Element {
       .getState()
       .load()
       .catch(() => undefined)
+    // ffprobe compte parmi les indispensables : yt-dlp l'épingle via
+    // --ffmpeg-location et sans lui le post-traitement se dégrade en silence.
     window.downloady.binaries
-      .status()
-      .then((s) =>
-        setReady(
-          // ffprobe compte parmi les indispensables : yt-dlp l'épingle via
-          // --ffmpeg-location et sans lui le post-traitement se dégrade en silence.
-          s
-            .filter((b) => b.name === 'yt-dlp' || b.name === 'ffmpeg' || b.name === 'ffprobe')
-            .every((b) => b.installed)
-        )
-      )
+      .ready()
+      .then(setReady)
       .catch(() => setReady(false))
   }, [])
 

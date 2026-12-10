@@ -1,5 +1,8 @@
-import { spawn, type ChildProcess } from 'child_process'
+import { execFile, spawn, type ChildProcess } from 'child_process'
+import { unlinkSync, writeFileSync } from 'fs'
+import { constants as osConstants, cpus, setPriority } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
+import { basename, join, parse } from 'path'
 import type { BinaryManager } from './BinaryManager'
 import type { Logger } from './Logger'
 import type { ConvertTarget } from '../../shared/ipc'
@@ -26,6 +29,45 @@ export interface ConvertOptions {
   copyAudio?: boolean
   /** Durée de la source, pour convertir la position de ffmpeg en pourcentage. */
   durationSec?: number | null
+}
+
+export interface CompressOptions {
+  videoKbps: number
+  /** 0 = pas de piste audio. */
+  audioKbps: number
+  /** Hauteur réduite ; null = résolution d'origine. */
+  scaleHeight: number | null
+  fps: number | null
+  durationSec: number
+  /** Source en 10 bits ou plus : sortie en 10 bits. Absent = 8 bits. */
+  dixBits?: boolean
+}
+
+/** En dessous de cette durée, couper la vidéo en deux n'apporte rien. */
+const PARALLELE_MIN_SEC = 60
+/** Sous ce nombre de threads, la machine n'a qu'un CCD : un seul encodeur. */
+const PARALLELE_MIN_THREADS = 16
+
+/** Frontière entre les deux moitiés, calée sur une image ; null = un seul encodeur. */
+export function frontiereCompression(
+  durationSec: number,
+  fps: number | null,
+  threads: number
+): number | null {
+  if (durationSec < PARALLELE_MIN_SEC || threads < PARALLELE_MIN_THREADS) return null
+  const cadence = fps && fps > 0 ? fps : 30
+  return Math.round((durationSec / 2) * cadence) / cadence
+}
+
+/**
+ * Un masque par moitié des threads, soit un par CCD sur un Ryzen 16 cœurs
+ * (vérifié sur le 9950X3D2 : L3 FFFF et FFFF0000). Rien au-delà de 64 threads :
+ * un masque Windows ne couvre qu'un seul groupe de processeurs.
+ */
+export function masquesParCcd(threads: number): [string, string] | null {
+  if (threads % 2 !== 0 || threads > 64 || threads < PARALLELE_MIN_THREADS) return null
+  const bas = (1n << BigInt(threads / 2)) - 1n
+  return [bas.toString(), (bas << BigInt(threads / 2)).toString()]
 }
 
 export interface FFmpegProgress {
@@ -94,7 +136,8 @@ export class FFmpeg {
     id: string,
     args: string[],
     handlers: FFmpegHandlers,
-    durationSec: number | null = null
+    durationSec: number | null = null,
+    systeme: { prioriteHaute?: boolean; masque?: string } = {}
   ): void {
     // -progress pipe:1 : avancement lisible par machine sur stdout (clé=valeur),
     // au lieu de deviner depuis les statistiques de stderr (-nostats les coupe).
@@ -122,6 +165,30 @@ export class FFmpeg {
       return
     }
     this.children.set(id, child)
+    if (systeme.prioriteHaute && child.pid) {
+      try {
+        setPriority(child.pid, osConstants.priority.PRIORITY_HIGH)
+      } catch (e) {
+        this.logger?.warn('ffmpeg', `priorité inchangée : ${e instanceof Error ? e.message : 'inconnu'}`)
+      }
+    }
+    // Node ne sait pas régler l'affinité. Le pid et le masque sont des nombres :
+    // aucun texte extérieur n'atteint PowerShell. Un échec ne coûte que l'épinglage.
+    if (systeme.masque && child.pid && process.platform === 'win32') {
+      execFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `(Get-Process -Id ${child.pid}).ProcessorAffinity = [IntPtr]${systeme.masque}`
+        ],
+        { windowsHide: true, timeout: 30_000 },
+        (err) => {
+          if (err) this.logger?.warn('ffmpeg', `affinité inchangée : ${err.message}`)
+        }
+      )
+    }
 
     const errDecoder = new StringDecoder('utf8')
     let tail = ''
@@ -294,20 +361,198 @@ export class FFmpeg {
   }
 
   /**
+   * Compression vers un débit donné : AV1 logiciel. Mesuré le 01/11/2026 sur un
+   * enregistrement 1440p60 à 3 Mbit/s : VMAF 89,7, contre 85,8 en 1080p et 84,3
+   * avec av1_nvenc. En priorité haute, à la demande de l'utilisateur (01/11/2026).
+   *
+   * SVT-AV1 plafonne à 20 threads sur 32 : un encodeur par CCD, chacun sa moitié
+   * de vidéo, décodage par la carte graphique. Mesuré : 65 i/s contre 37. Sans
+   * NVDEC, ffmpeg repasse seul au décodage logiciel. L'image est encodée sans le
+   * son, puis les moitiés sont recollées et la piste audio encodée en une fois.
+   */
+  compress(
+    id: string,
+    input: string,
+    output: string,
+    opts: CompressOptions,
+    handlers: FFmpegHandlers
+  ): void {
+    const threads = cpus().length
+    const frontiere = frontiereCompression(opts.durationSec, opts.fps, threads)
+    const masques = frontiere !== null ? masquesParCcd(threads) : null
+    const p = parse(output)
+    const morceaux =
+      frontiere === null
+        ? [{ debut: 0, duree: opts.durationSec, coupe: false }]
+        : [
+            { debut: 0, duree: frontiere, coupe: true },
+            { debut: frontiere, duree: opts.durationSec - frontiere, coupe: false }
+          ]
+    const fichiers = morceaux.map((_, i) => join(p.dir, `${p.name}-p${i}.mp4`))
+    const liste = join(p.dir, `${p.name}.txt`)
+    const nettoyer = (): void => {
+      for (const f of [...fichiers, liste]) {
+        try {
+          unlinkSync(f)
+        } catch {
+          /* déjà absent */
+        }
+      }
+    }
+
+    const gop = Math.max(1, Math.round((opts.fps && opts.fps > 0 ? opts.fps : 30) * 5))
+    const filtre =
+      opts.scaleHeight !== null
+        ? `scale=-2:${opts.scaleHeight}:flags=lanczos`
+        : 'scale=trunc(iw/2)*2:trunc(ih/2)*2'
+    const avancement = morceaux.map(() => ({ ratio: 0, etaSec: null as number | null }))
+    /** Part réservée au collage et à l'audio, pour ne pas stagner à 100 %. */
+    const PART_IMAGE = 0.98
+    const signaler = (): void => {
+      const fait = morceaux.reduce((s, m, i) => s + m.duree * avancement[i].ratio, 0)
+      const restes = avancement.map((a) => a.etaSec).filter((e): e is number => e !== null)
+      handlers.onProgress?.({
+        ratio: (fait / opts.durationSec) * PART_IMAGE,
+        etaSec: restes.length ? Math.max(...restes) : null
+      })
+    }
+
+    const coller = (): void => {
+      const entrees =
+        fichiers.length > 1
+          ? ['-f', 'concat', '-safe', '0', '-i', liste]
+          : ['-i', fichiers[0]]
+      try {
+        if (fichiers.length > 1) {
+          // Noms générés ici, sans apostrophe, à côté de la liste : aucun chemin à échapper.
+          writeFileSync(liste, fichiers.map((f) => `file '${basename(f)}'\n`).join(''))
+        }
+      } catch (e) {
+        nettoyer()
+        handlers.onError(`Écriture impossible : ${e instanceof Error ? e.message : 'inconnue'}`)
+        return
+      }
+      const args = ['-y', ...entrees, '-i', input, '-map', '0:v:0', '-map', '1:a:0?', '-c:v', 'copy']
+      if (opts.audioKbps > 0) args.push('-c:a', 'aac', '-b:a', `${opts.audioKbps}k`)
+      args.push('-movflags', '+faststart', output)
+      this.run(
+        `${id}:collage`,
+        args,
+        {
+          onDone: () => {
+            nettoyer()
+            handlers.onDone()
+          },
+          onError: (message) => {
+            nettoyer()
+            handlers.onError(message)
+          },
+          onCancel: () => {
+            nettoyer()
+            handlers.onCancel?.()
+          },
+          onProgress: ({ ratio }) =>
+            handlers.onProgress?.({
+              ratio: PART_IMAGE + (ratio ?? 0) * (1 - PART_IMAGE),
+              etaSec: null
+            })
+        },
+        opts.durationSec
+      )
+    }
+
+    let enCours = morceaux.length
+    let erreur: string | null = null
+    let annule = false
+    const terminer = (): void => {
+      if (--enCours > 0) return
+      if (erreur !== null) {
+        nettoyer()
+        handlers.onError(erreur)
+      } else if (annule) {
+        nettoyer()
+        handlers.onCancel?.()
+      } else {
+        coller()
+      }
+    }
+
+    morceaux.forEach((m, i) => {
+      const args = ['-y', '-hwaccel', 'nvdec']
+      if (m.debut > 0) args.push('-ss', String(m.debut))
+      if (m.coupe) args.push('-t', String(m.duree))
+      args.push(
+        '-i',
+        input,
+        '-map',
+        '0:v:0',
+        '-an',
+        '-vf',
+        filtre,
+        '-c:v',
+        'libsvtav1',
+        '-preset',
+        '5',
+        '-b:v',
+        `${opts.videoKbps}k`,
+        '-g',
+        String(gop),
+        '-pix_fmt',
+        // 8 bits + matrices de quantification, mesuré le 04/11/2026 sur 2 extraits de
+        // 30 s (1440p60, 3 Mbit/s) contre 10 bits : +19 à +24 % d'i/s, VMAF -0,1,
+        // XPSNR +0,05 à +0,15 dB, pas plus de banding visible en scène sombre.
+        // Une source 10 bits (HDR compris) le reste : la passer en 8 bits l'abîmerait.
+        opts.dixBits ? 'yuv420p10le' : 'yuv420p',
+        '-svtav1-params',
+        'tune=0:lookahead=120:enable-qm=1:qm-min=0',
+        fichiers[i]
+      )
+      this.run(
+        `${id}:p${i}`,
+        args,
+        {
+          onDone: () => {
+            avancement[i] = { ratio: 1, etaSec: null }
+            terminer()
+          },
+          onError: (message) => {
+            // Une moitié perdue rend l'autre inutile : autant libérer le CPU.
+            erreur ??= message
+            this.kill(id)
+            terminer()
+          },
+          onCancel: () => {
+            annule = true
+            terminer()
+          },
+          onProgress: ({ ratio, etaSec }) => {
+            avancement[i] = { ratio: ratio ?? avancement[i].ratio, etaSec }
+            signaler()
+          }
+        },
+        m.duree,
+        { prioriteHaute: true, masque: masques?.[i] }
+      )
+    })
+  }
+
+  /**
    * Annule un traitement. Renvoie false si aucun process ne porte cet id.
    * `onCancel` n'est appelé qu'à la mort EFFECTIVE du process : tant qu'il vit,
    * Windows verrouille son fichier de sortie et le nettoyage échouerait.
    */
   kill(id: string): boolean {
-    const c = this.children.get(id)
-    if (!c) return false
-    this.annules.add(id)
-    try {
-      c.kill('SIGKILL')
-    } catch {
-      /* déjà mort */
+    // Une compression tourne sous plusieurs clés : « id:p0 », « id:p1 », « id:collage ».
+    const cles = [...this.children.keys()].filter((k) => k === id || k.startsWith(`${id}:`))
+    for (const cle of cles) {
+      this.annules.add(cle)
+      try {
+        this.children.get(cle)?.kill('SIGKILL')
+      } catch {
+        /* déjà mort */
+      }
     }
-    return true
+    return cles.length > 0
   }
 
   killAll(): void {

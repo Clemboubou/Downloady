@@ -9,15 +9,27 @@
  */
 import { test, describe, before, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { build, log } from './helpers.mjs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { build, log, TMP_DIR } from './helpers.mjs'
 
-let YtDlp, FFmpeg, fake
+let parseTimecode, buildSection, asDownloadRequest, YtDlp, FFmpeg, BinaryManager, MediaEditor, planCompression, frontiereCompression, masquesParCcd, fake
 
 before(async () => {
+  build('src/shared/section.ts', 'section.unit.mjs')
+  ;({ parseTimecode, buildSection } = await import('./.build/section.unit.mjs'))
+  build('src/main/services/ipcValidation.ts', 'ipcValidation.unit.mjs')
+  ;({ asDownloadRequest } = await import('./.build/ipcValidation.unit.mjs'))
+  build('src/shared/compress.ts', 'compress.unit.mjs')
+  ;({ planCompression } = await import('./.build/compress.unit.mjs'))
+  build('src/main/services/MediaEditor.ts', 'MediaEditor.unit.mjs', true)
+  ;({ MediaEditor } = await import('./.build/MediaEditor.unit.mjs'))
   build('src/main/services/YtDlp.ts', 'YtDlp.unit.mjs', true)
   build('src/main/services/FFmpeg.ts', 'FFmpeg.unit.mjs', true)
+  build('src/main/services/BinaryManager.ts', 'BinaryManager.unit.mjs', true, true)
   ;({ YtDlp } = await import('./.build/YtDlp.unit.mjs'))
-  ;({ FFmpeg } = await import('./.build/FFmpeg.unit.mjs'))
+  ;({ FFmpeg, frontiereCompression, masquesParCcd } = await import('./.build/FFmpeg.unit.mjs'))
+  ;({ BinaryManager } = await import('./.build/BinaryManager.unit.mjs'))
   fake = await import('./fake-child-process.mjs')
   log('unitaires.log', '=== Démarrage des tests unitaires ===')
 })
@@ -29,13 +41,118 @@ const binStub = {
   dir: 'C:\\bin',
   ffmpegDir: 'C:\\bin',
   ffmpegPath: 'C:\\bin\\ffmpeg.exe',
-  ytdlpPath: 'C:\\bin\\yt-dlp.exe'
+  ytdlpPath: 'C:\\bin\\yt-dlp.exe',
+  acquireYtdlp: () => () => {}
 }
 const settingsStub = { get: () => undefined }
 
 const newYtDlp = () => new YtDlp(binStub, settingsStub)
 /** Récupère les arguments du dernier spawn. */
 const lastArgs = () => fake.calls.at(-1).args
+
+describe('yt-dlp mort au démarrage (exe changé ou abîmé)', () => {
+  const PILE =
+    "zlib.error: Error -3 while decompressing data: incorrect header check\n[PYI-9700:ERROR] Failed to execute script '__main__' due to unhandled exception!\n"
+  const VARIANTE = 'ERROR: Error -3 while decompressing data: incorrect header check\n'
+  const OK = JSON.stringify({ id: 'abc', title: 'Test', formats: [] })
+  const compteur = () => {
+    const etat = { actifs: 0, reparations: 0 }
+    return {
+      etat,
+      bin: {
+        ...binStub,
+        acquireYtdlp: () => {
+          etat.actifs += 1
+          return () => (etat.actifs -= 1)
+        },
+        updateYtdlp: async () => {
+          etat.reparations += 1
+          return '2026.10.26'
+        }
+      }
+    }
+  }
+
+  test('répare yt-dlp et réessaie une fois, de façon invisible', async () => {
+    const { etat, bin } = compteur()
+    fake.setStdoutReply(OK)
+    fake.setExecErrors([PILE])
+    const info = await new YtDlp(bin, settingsStub).analyze('https://www.youtube.com/watch?v=abc')
+    assert.equal(info.id, 'abc')
+    assert.equal(etat.reparations, 1)
+    assert.equal(etat.actifs, 0, 'yt-dlp doit être libéré, sinon sa mise à jour reste bloquée')
+  })
+
+  test('deux échecs : message clair, jamais la pile Python', async () => {
+    const { etat, bin } = compteur()
+    fake.setExecErrors([VARIANTE, PILE])
+    await assert.rejects(
+      () => new YtDlp(bin, settingsStub).analyze('https://www.youtube.com/watch?v=abc'),
+      (e) => e.kind === 'crash' && e.message.startsWith('yt-dlp n’a pas pu démarrer')
+    )
+    assert.equal(etat.reparations, 1)
+    assert.equal(etat.actifs, 0)
+  })
+
+  test('un téléchargement tient yt-dlp jusqu’à sa mort effective', async () => {
+    const { etat, bin } = compteur()
+    const run = new YtDlp(bin, settingsStub).start(
+      {
+        url: 'https://www.youtube.com/watch?v=abc',
+        formatSelector: 'bestaudio/best',
+        outputTemplate: 'C:\\out\\%(title)s.%(ext)s'
+      },
+      {}
+    )
+    assert.equal(etat.actifs, 1)
+    await run.closed
+    await new Promise((r) => setImmediate(r))
+    assert.equal(etat.actifs, 0)
+  })
+})
+
+describe('BinaryManager — remplacement de yt-dlp', () => {
+  let mgr, dossier, exe
+  const staged = () => {
+    const path = join(dossier, 'bin', 'yt-dlp.new.exe')
+    writeFileSync(path, 'nouveau')
+    mgr.stagedYtdlp = { path, version: '2', sha256: 'x' }
+    return path
+  }
+
+  beforeEach(() => {
+    dossier = mkdtempSync(join(TMP_DIR, 'bin-'))
+    mkdirSync(join(dossier, 'bin'))
+    globalThis.__fakeUserData = dossier
+    mgr = new BinaryManager()
+    exe = mgr.ytdlpPath
+    writeFileSync(exe, 'ancien')
+  })
+
+  test('sans process en cours : remplacé tout de suite, sans reste', async () => {
+    const neuf = staged()
+    await mgr.commitStagedYtdlp()
+    assert.equal(readFileSync(exe, 'utf8'), 'nouveau')
+    assert.deepEqual(readdirSync(join(dossier, 'bin')), ['yt-dlp.exe'])
+    assert.equal(existsSync(neuf), false)
+  })
+
+  test('jamais pendant qu’un process tourne : attend la DERNIÈRE libération', async () => {
+    const a = mgr.acquireYtdlp()
+    const b = mgr.acquireYtdlp()
+    staged()
+    await mgr.commitStagedYtdlp()
+    assert.equal(readFileSync(exe, 'utf8'), 'ancien')
+    a()
+    a() // une double libération ne doit pas compter deux fois
+    await new Promise((r) => setImmediate(r))
+    assert.equal(readFileSync(exe, 'utf8'), 'ancien')
+    b()
+    await new Promise((r) => setImmediate(r))
+    assert.equal(readFileSync(exe, 'utf8'), 'nouveau')
+    assert.equal(mgr.stagedYtdlp, null)
+  })
+})
 
 describe('assertSafeUrl — validation des URL', () => {
   const rejette = async (url, why) => {
@@ -140,6 +257,76 @@ describe('Arguments yt-dlp — mode VIDÉO', () => {
   })
 })
 
+describe('Extrait d’un média (VOD Twitch)', () => {
+  const startSection = (section) => {
+    newYtDlp().start(
+      {
+        url: 'https://www.twitch.tv/videos/2918964242',
+        formatSelector: 'best[vcodec^=avc1]',
+        outputTemplate: 'C:\out\%(title)s [%(id)s].%(ext)s',
+        mergeFormat: 'mp4',
+        section
+      },
+      {}
+    )
+    return lastArgs()
+  }
+
+  test('un extrait devient --download-sections *début-fin, sans réencodage', () => {
+    const args = startSection('3600-5400')
+    assert.equal(args[args.indexOf('--download-sections') + 1], '*3600-5400')
+    assert.ok(!args.includes('--force-keyframes-at-cuts'))
+  })
+
+  test('sans extrait : média entier', () => {
+    assert.ok(!startSection(null).includes('--download-sections'))
+  })
+
+  test('un extrait mal formé n’arrive jamais à yt-dlp', () => {
+    assert.ok(!startSection('--exec calc').includes('--download-sections'))
+  })
+
+  test('saisie : secondes, mm:ss, h:mm:ss et 1h02m03s', () => {
+    assert.equal(parseTimecode('90'), 90)
+    assert.equal(parseTimecode('1:30'), 90)
+    assert.equal(parseTimecode('1:02:03'), 3723)
+    assert.equal(parseTimecode('1h02m03s'), 3723)
+    assert.equal(parseTimecode('abc'), null)
+    assert.equal(parseTimecode('1:2:3:4'), null)
+  })
+
+  test('fin vide = jusqu’à la fin, début vide = depuis le début', () => {
+    assert.equal(buildSection('', '', 7726), null)
+    assert.equal(buildSection('1:00:00', '', 7726), '3600-7726')
+    assert.equal(buildSection('', '10:00', 7726), '0-600')
+  })
+
+  test('fin avant début, début hors durée ou texte illisible : refusé', () => {
+    assert.equal(buildSection('10:00', '5:00', 7726), undefined)
+    assert.equal(buildSection('3:00:00', '', 7726), undefined)
+    assert.equal(buildSection('x', '', 7726), undefined)
+  })
+
+  test('la requête de l’interface valide l’extrait', () => {
+    const req = (section) =>
+      asDownloadRequest({
+        url: 'https://www.twitch.tv/videos/1',
+        title: 't',
+        thumbnail: null,
+        formatSelector: 'best',
+        ext: 'mp4',
+        actionType: 'video',
+        subtitleLang: null,
+        section
+      })
+    assert.equal(req('60-120.5').section, '60-120.5')
+    assert.equal(req(undefined).section, null)
+    assert.equal(req('120-60'), null)
+    assert.equal(req('-o x'), null)
+    assert.equal(req('0:10-0:20'), null)
+  })
+})
+
 describe('Parsing de la progression', () => {
   test('une ligne DLPROG est décodée correctement', async () => {
     fake.setSpawnScript(['DLPROG;downloading;1024;4096;NA;512.5;7'])
@@ -203,6 +390,118 @@ describe('Parsing de la progression', () => {
       )
     })
     assert.deepEqual(evts, ['error'])
+  })
+})
+
+describe('Compression', () => {
+  const SOURCE = { durationSec: 2412, width: 2560, height: 1440, fps: 60, hasAudio: true }
+
+  test('1 Go sur 40 min en 1440p60 : résolution gardée, sous la taille visée', () => {
+    const plan = planCompression(SOURCE, 1e9)
+    assert.equal(plan.scaleHeight, null)
+    assert.equal(plan.audioKbps, 160)
+    const octets = ((plan.videoKbps + plan.audioKbps) * 1000 * SOURCE.durationSec) / 8
+    assert.ok(octets < 1e9, `${octets} octets prévus`)
+  })
+
+  test('un débit trop bas pour la résolution la réduit', () => {
+    const plan = planCompression({ ...SOURCE, durationSec: 300 }, 25e6)
+    assert.ok(plan.scaleHeight !== null && plan.scaleHeight < 1440)
+    assert.equal(plan.height, plan.scaleHeight)
+  })
+
+  test('une taille impossible est refusée', () => {
+    assert.equal(planCompression(SOURCE, 10e6), null)
+    assert.equal(planCompression({ ...SOURCE, durationSec: 0 }, 1e9), null)
+  })
+
+  test('un fichier trop gros est réencodé plus bas, puis livré sans fichier temporaire', async () => {
+    const dir = mkdtempSync(join(TMP_DIR, 'compress-'))
+    const entree = join(dir, 'source.mp4')
+    writeFileSync(entree, Buffer.alloc(5_000_000))
+    const lignes = new Map([
+      ['src', { id: 'src', url: 'file:///x', title: 'x', status: 'completed', filePath: entree }]
+    ])
+    const db = {
+      get: (id) => lignes.get(id) ?? null,
+      insert: (i) => lignes.set(i.id, i),
+      updateProgress() {},
+      setCompleted: (id, filePath) =>
+        lignes.set(id, { ...lignes.get(id), status: 'completed', filePath }),
+      setStatus: (id, status, errorMessage) =>
+        lignes.set(id, { ...lignes.get(id), status, errorMessage }),
+      remove: (id) => lignes.delete(id)
+    }
+    const debits = []
+    const tailles = [2_000_000, 900_000]
+    const ffmpeg = {
+      compress(_id, _in, sortie, opts, fin) {
+        debits.push(opts.videoKbps)
+        writeFileSync(sortie, Buffer.alloc(tailles[debits.length - 1]))
+        fin.onDone()
+      }
+    }
+    const editeur = new MediaEditor(db, ffmpeg, {}, () => {})
+    editeur.sonder = async () => ({
+      infos: { vcodec: 'hevc', acodec: 'aac', width: 1920, height: 1080, fps: 30, durationSec: 10 },
+      pixFmt: 'yuv420p'
+    })
+
+    const ligne = await editeur.compress('src', 1_000_000)
+
+    assert.equal(debits.length, 2)
+    assert.ok(debits[1] < debits[0] * 0.5, `débits : ${debits.join(', ')}`)
+    const fini = lignes.get(ligne.id)
+    assert.equal(fini.status, 'completed')
+    assert.equal(readFileSync(fini.filePath).length, 900_000)
+    assert.deepEqual(readdirSync(dir).sort(), ['source.mp4', 'source_compresse.mp4'])
+  })
+
+  test('sans audio, tout le débit va à l’image', () => {
+    assert.equal(planCompression({ ...SOURCE, hasAudio: false }, 1e9).audioKbps, 0)
+  })
+
+  test('arguments ffmpeg : AV1 au débit prévu, NVDEC, image sans le son', () => {
+    new FFmpeg(binStub).compress(
+      'id',
+      'in.mp4',
+      'out.mp4',
+      { videoKbps: 2950, audioKbps: 160, scaleHeight: 720, fps: 60, durationSec: 2412 },
+      { onDone() {}, onError() {} }
+    )
+    const args = lastArgs()
+    assert.ok(args.includes('libsvtav1'))
+    assert.equal(args[args.indexOf('-hwaccel') + 1], 'nvdec')
+    assert.equal(args[args.indexOf('-b:v') + 1], '2950k')
+    assert.equal(args[args.indexOf('-g') + 1], '300')
+    assert.ok(args.includes('-an'))
+    assert.match(args[args.indexOf('-vf') + 1], /^scale=-2:720/)
+    assert.equal(args[args.indexOf('-pix_fmt') + 1], 'yuv420p')
+    assert.match(args[args.indexOf('-svtav1-params') + 1], /enable-qm=1:qm-min=0/)
+  })
+
+  test('une source 10 bits reste en 10 bits', () => {
+    new FFmpeg(binStub).compress(
+      'id',
+      'in.mp4',
+      'out.mp4',
+      { videoKbps: 2950, audioKbps: 160, scaleHeight: null, fps: 60, durationSec: 30, dixBits: true },
+      { onDone() {}, onError() {} }
+    )
+    const args = lastArgs()
+    assert.equal(args[args.indexOf('-pix_fmt') + 1], 'yuv420p10le')
+  })
+
+  test('deux moitiés au-delà de 60 s et 16 threads, frontière calée sur une image', () => {
+    assert.equal(frontiereCompression(2412.466667, 60, 32), 1206.2333333333333)
+    assert.equal(frontiereCompression(59, 60, 32), null)
+    assert.equal(frontiereCompression(2412, 60, 12), null)
+  })
+
+  test('un masque par CCD sur 32 threads', () => {
+    assert.deepEqual(masquesParCcd(32), [String(0xffff), String(0xffff0000)])
+    assert.equal(masquesParCcd(12), null)
+    assert.equal(masquesParCcd(128), null)
   })
 })
 

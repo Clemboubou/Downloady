@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, rmSync } from 'fs'
 import { pathToFileURL } from 'url'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { IpcChannels, IpcEvents } from '../shared/ipc'
-import type { SettingsData } from '../shared/ipc'
+import type { AnalyzeScope, SettingsData } from '../shared/ipc'
 import { Logger } from './services/Logger'
 import { BinaryManager } from './services/BinaryManager'
 import { YtDlp } from './services/YtDlp'
@@ -35,6 +35,7 @@ import {
   asHttpUrl,
   asId,
   asTrimRequest,
+  asCompressTarget,
   asUrlList
 } from './services/ipcValidation'
 
@@ -70,6 +71,8 @@ let pendingDeepLink: string | null = null
 let quitting = false
 let cleanedUp = false
 let stateTimer: NodeJS.Timeout | null = null
+/** Analyses yt-dlp en cours, avec l'écran qui les a demandées. */
+const analyses = new Map<AbortController, AnalyzeScope>()
 
 // Services (initialisés au ready).
 let logger: Logger
@@ -402,6 +405,30 @@ function urlOuErreur(v: unknown): string {
   return url
 }
 
+/** Lance une analyse que le bouton « Annuler » peut interrompre pour de bon. */
+async function annulable<T>(
+  portee: AnalyzeScope,
+  travail: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const controle = new AbortController()
+  analyses.set(controle, portee)
+  try {
+    return await travail(controle.signal)
+  } finally {
+    analyses.delete(controle)
+  }
+}
+
+/** Sans portée : toutes. L'accueil et le panneau « En masse » vivent en même temps. */
+function annulerAnalyses(portee?: AnalyzeScope): void {
+  for (const [controle, p] of analyses) if (!portee || p === portee) controle.abort()
+}
+
+/** La portée vient du renderer : tout ce qui n'est pas « bulk » reste celle de l'accueil. */
+function asScope(v: unknown): AnalyzeScope {
+  return v === 'bulk' ? 'bulk' : 'home'
+}
+
 /** Une ligne a quitté la base sans émettre de mise à jour : on arrête de la suivre. */
 function oublier(id: string): void {
   taskbar.remove(id)
@@ -460,6 +487,12 @@ function registerHandlers(): void {
 
   // ── Binaires ──
   ipcMain.handle(IpcChannels.BIN_STATUS, () => binaries.status())
+  // Sans lancer aucun binaire : `status` exécute `yt-dlp --version`, ce qui
+  // retenait l'écran de démarrage 2 s, et bien plus si l'antivirus s'en mêle.
+  ipcMain.handle(
+    IpcChannels.BIN_READY,
+    () => binaries.hasYtdlp() && binaries.hasFfmpeg() && binaries.hasFfprobe()
+  )
   ipcMain.handle(IpcChannels.BIN_ENSURE, async () => {
     await binaries.ensureAll((p) => send(IpcEvents.BIN_PROGRESS, p))
     return binaries.status()
@@ -487,14 +520,21 @@ function registerHandlers(): void {
   })
 
   // ── Extraction ──
-  ipcMain.handle(IpcChannels.ANALYZE_URL, (_e, url: unknown) => ytdlp.analyze(urlOuErreur(url)))
-  ipcMain.handle(IpcChannels.ANALYZE_BULK, (_e, urls: unknown) => {
-    const liste = asUrlList(urls)
-    if (!liste) throw new Error('Liste d’URL invalide')
-    return ytdlp.analyzeMany(liste)
-  })
-  ipcMain.handle(IpcChannels.EXPAND_PLAYLIST, (_e, url: unknown) =>
-    ytdlp.expandPlaylist(urlOuErreur(url))
+  ipcMain.handle(IpcChannels.ANALYZE_URL, (_e, url: unknown) =>
+    annulable('home', (signal) => ytdlp.analyze(urlOuErreur(url), { signal }))
+  )
+  ipcMain.handle(IpcChannels.ANALYZE_BULK, (_e, urls: unknown) =>
+    annulable('bulk', async (signal) => {
+      const liste = asUrlList(urls)
+      if (!liste) throw new Error('Liste d’URL invalide')
+      return ytdlp.analyzeMany(liste, undefined, { signal })
+    })
+  )
+  ipcMain.handle(IpcChannels.EXPAND_PLAYLIST, (_e, url: unknown, scope: unknown) =>
+    annulable(asScope(scope), (signal) => ytdlp.expandPlaylist(urlOuErreur(url), { signal }))
+  )
+  ipcMain.handle(IpcChannels.ANALYZE_CANCEL, (_e, scope: unknown) =>
+    annulerAnalyses(scope === undefined ? undefined : asScope(scope))
   )
 
   // ── Téléchargements ──
@@ -559,6 +599,25 @@ function registerHandlers(): void {
     if (!decoupe) throw new Error('Paramètres de découpe invalides')
     return mediaEditor.trim(idOuErreur(id), decoupe)
   })
+  ipcMain.handle(IpcChannels.MEDIA_COMPRESS, (_e, id: unknown, target: unknown) => {
+    const taille = asCompressTarget(target)
+    if (taille === null) throw new Error('Taille visée invalide')
+    return mediaEditor.compress(idOuErreur(id), taille)
+  })
+  ipcMain.handle(IpcChannels.MEDIA_ADD_FILE, async () => {
+    const options: Electron.OpenDialogOptions = {
+      properties: ['openFile'],
+      filters: [
+        { name: 'Vidéo', extensions: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v', 'ts', 'flv', 'wmv'] }
+      ]
+    }
+    const res =
+      mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showOpenDialog(mainWindow, options)
+        : await dialog.showOpenDialog(options)
+    const chemin = res.canceled ? null : res.filePaths[0]
+    return chemin ? mediaEditor.addFile(chemin) : null
+  })
   ipcMain.handle(IpcChannels.MEDIA_PROBE, (_e, raw: unknown) => {
     const id = asId(raw)
     return id ? mediaEditor.probe(id) : null
@@ -595,9 +654,11 @@ function registerHandlers(): void {
 }
 
 // ── Instance unique + protocole downloady:// ──
-if (!app.requestSingleInstanceLock()) {
-  app.quit()
-}
+// `exit` et non `quit` : après `quit`, `whenReady` se résout quand même. Chaque
+// double-clic faisait alors démarrer une app complète le temps de se fermer, sur
+// la même base et les mêmes binaires (réconciliation, file, mise à jour de yt-dlp).
+const isPrimaryInstance = app.requestSingleInstanceLock()
+if (!isPrimaryInstance) app.exit(0)
 
 app.on('second-instance', (_e, argv) => {
   // Relancer l'app alors qu'elle est masquée dans la zone de notification doit
@@ -613,6 +674,7 @@ app.on('open-url', (e, url) => {
 })
 
 app.whenReady().then(() => {
+  if (!isPrimaryInstance) return
   electronApp.setAppUserModelId('com.downloady.app')
   app.on('browser-window-created', (_, window) => optimizer.watchWindowShortcuts(window))
 
@@ -745,6 +807,7 @@ function cleanup(): void {
   etape('notifications', () => notifier?.dispose())
   // D'abord les process enfants (ils tiennent des fichiers et écrivent encore
   // en base via leurs rappels), ensuite seulement la base.
+  etape('analyses', () => annulerAnalyses())
   etape('file de téléchargements', () => queue?.killAll())
   etape('ffmpeg', () => ffmpeg?.killAll())
   etape('barre des tâches', () => taskbar?.reset())

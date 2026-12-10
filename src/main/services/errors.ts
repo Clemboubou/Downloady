@@ -33,6 +33,7 @@ export type ErrorKind =
   | 'file-access'
   | 'ffmpeg'
   | 'binary'
+  | 'crash'
   | 'cookies'
   | 'postprocess'
   | 'extractor'
@@ -91,6 +92,13 @@ export function classifyError(message: string): ErrorKind {
     )
   )
     return 'bad-output'
+
+  // yt-dlp.exe mort avant d'avoir commencé (exe abîmé ou changé en cours de route,
+  // antivirus) : une pile Python qui n'apprend rien à l'utilisateur.
+  if (
+    has(m, 'failed to execute script', 'incorrect header check', '[pyi-', 'pyimod0', 'pyiboot0')
+  )
+    return 'crash'
 
   // Erreurs système : elles aussi citent le chemin du fichier, on les traite
   // donc avant toute recherche de mot-clé « éditorial » (private, live…).
@@ -300,6 +308,8 @@ export function userMessage(kind: ErrorKind, fallback: string): string {
       return 'ffmpeg est introuvable. Réinstalle les composants depuis les Réglages.'
     case 'binary':
       return 'yt-dlp est introuvable. Réinstalle les composants depuis les Réglages.'
+    case 'crash':
+      return 'yt-dlp n’a pas pu démarrer. Réessaie ; si ça recommence, mets-le à jour (Réglages) ou autorise son dossier dans l’antivirus.'
     case 'cookies':
       return 'Lecture des cookies du navigateur impossible. Ferme ce navigateur, ou choisis Firefox dans les Réglages.'
     case 'postprocess':

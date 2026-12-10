@@ -234,14 +234,36 @@ export class YtDlp {
   }
 
   /**
-   * Lance yt-dlp pour récupérer un JSON (analyse, playlist) et le renvoie parsé.
+   * Lance yt-dlp pour récupérer un JSON. S'il meurt au démarrage (exe abîmé),
+   * on le répare (la somme publiée dit s'il diffère) et on réessaie une fois.
+   */
+  private async runJson(
+    scope: string,
+    url: string,
+    args: string[],
+    timeoutMs: number,
+    signal?: AbortSignal
+  ): Promise<any> {
+    try {
+      return await this.execJson(scope, url, args, timeoutMs, signal)
+    } catch (e) {
+      if (!(e instanceof YtDlpError) || e.kind !== 'crash' || signal?.aborted) throw e
+      await this.bin
+        .updateYtdlp(undefined, this.settings.get('ytdlpChannel'))
+        .catch((err) => this.logger?.warn(scope, `réparation de yt-dlp impossible : ${err}`))
+      return this.execJson(scope, url, args, timeoutMs, signal)
+    }
+  }
+
+  /**
+   * Une exécution de yt-dlp, dont la sortie est un JSON rendu parsé.
    *
    * POURQUOI ne pas s'en remettre au `timeout` d'execFile : il ne tue que le
    * parent PyInstaller, le vrai yt-dlp continuerait en orphelin. On tue donc
    * l'arbre nous-mêmes ; le timeout natif ne reste qu'en filet de sécurité.
    * Toute erreur ressort classée et en français (YtDlpError).
    */
-  private async runJson(
+  private async execJson(
     scope: string,
     url: string,
     args: string[],
@@ -251,6 +273,7 @@ export class YtDlp {
     if (signal?.aborted) throw new YtDlpError('unknown', 'Analyse annulée.')
     this.logger?.command(scope, this.bin.ytdlpPath, args)
 
+    const release = this.bin.acquireYtdlp()
     const promise = execFileAsync(this.bin.ytdlpPath, args, {
       maxBuffer: 128 * 1024 * 1024,
       timeout: timeoutMs + 10_000,
@@ -281,6 +304,7 @@ export class YtDlp {
       if (err.code === 'ENOENT') throw new YtDlpError('binary', userMessage('binary', ''))
       throw toYtDlpError(err.stderr || err.message || '')
     } finally {
+      release()
       clearTimeout(timer)
       signal?.removeEventListener('abort', onAbort)
     }
@@ -542,6 +566,8 @@ export class YtDlp {
       /** Forcé par l'appelant ; sinon déduit du sélecteur. */
       audioOnly?: boolean
       subtitleLang?: string | null
+      /** Extrait « début-fin » en secondes (validé en amont) ; null = tout. */
+      section?: string | null
       clientIndex?: number
       cookieFile?: string | null
       userAgent?: string | null
@@ -651,6 +677,11 @@ export class YtDlp {
       base.push('--merge-output-format', opts.mergeFormat)
     }
     if (opts.subtitleLang) base.push('--write-subs', '--sub-langs', opts.subtitleLang, '--embed-subs')
+    // Extrait : ffmpeg copie les flux sans réencoder (coupe au plus près d'une
+    // image-clé, 2 s sur Twitch). --force-keyframes-at-cuts réencoderait tout.
+    if (opts.section && /^\d+(?:\.\d+)?-\d+(?:\.\d+)?$/.test(opts.section)) {
+      base.push('--download-sections', `*${opts.section}`)
+    }
     if (limite) base.push('--limit-rate', `${limite}K`)
     if (this.settings.get('embedMetadata')) base.push('--embed-metadata')
     // Cookies + UA de la session navigateur (cohérence anti-blocage).
@@ -689,6 +720,8 @@ export class YtDlp {
     // et tout nettoyage de résidu échouerait.
     let signalerFin: () => void = () => {}
     const closed = new Promise<void>((resolve) => (signalerFin = resolve))
+    // Tenu sur toute la durée du job, relance sans option de confort comprise.
+    void closed.then(this.bin.acquireYtdlp())
 
     let child: ChildProcess | null = null
     /** kill() demandé : plus aucun handler ne doit partir (voir le retour). */
@@ -811,7 +844,12 @@ export class YtDlp {
         }
       })
     }
-    lancer()
+    try {
+      lancer()
+    } catch (e) {
+      signalerFin()
+      throw e
+    }
 
     return {
       kill: () => {
